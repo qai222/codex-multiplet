@@ -1,0 +1,111 @@
+# Run in a fresh Windows PowerShell process on an interactive Windows 11 desktop.
+# Opens a disposable Windows Terminal window. Do not type in the test tabs.
+param(
+    [Parameter(Mandatory=$true)][string]$Executable,
+    [switch]$IsolatedShortcuts
+)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class MultipletSmoke {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
+}
+"@
+function Wait-ForCondition([scriptblock] $Check, [string] $Failure) {
+    for ($i = 0; $i -lt 50; $i++) {
+        if (& $Check) { return }
+        Start-Sleep -Milliseconds 200
+    }
+    throw $Failure
+}
+function Get-GridRows {
+    $condition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "SessionList")
+    $element = $form.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if (!$element) { return }
+    $grid = $element.GetCurrentPattern([System.Windows.Automation.GridPattern]::Pattern)
+    for ($i = 0; $i -lt $grid.Current.RowCount; $i++) {
+        $name = $grid.GetItem($i,2).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $state = $grid.GetItem($i,3).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        [pscustomobject]@{Name=$name; State=$state; Link=$grid.GetItem($i,1)}
+    }
+}
+function Test-ForegroundTitle([string] $Title) {
+    $handle = [MultipletSmoke]::GetForegroundWindow()
+    if ($handle -eq [IntPtr]::Zero) { return $false }
+    $foreground = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+    return $foreground.Current.Name -eq $Title
+}
+if (Get-Process CodexMultiplet -ErrorAction SilentlyContinue) {
+    throw "Close existing Multiplet instances to free the global shortcuts before this test."
+}
+$path = (Resolve-Path -LiteralPath $Executable).Path
+$token = "Smoke" + [guid]::NewGuid().ToString("N").Substring(0,8)
+$titleA = "codex | Ready | $([guid]::NewGuid()) | $token-A"
+$titleB = "[ ! ] Action Required | codex | $([guid]::NewGuid()) | $token-B"
+$ordinary = "$token-Editor | project"
+$marker = Join-Path $env:TEMP "$token.done"
+# Bound the tab lifetime even if the smoke test itself is terminated.
+$script = 'for ($i=0; $i -lt 90; $i++) { if (Test-Path (Join-Path $env:TEMP "TOKEN.done")) { break }; Start-Sleep 1 }'
+$wait = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script.Replace('TOKEN', $token)))
+$app = $null
+try {
+    & wt.exe -w new new-tab --title $titleA --suppressApplicationTitle powershell.exe -NoProfile -NonInteractive -EncodedCommand $wait ';' new-tab --title $titleB --suppressApplicationTitle powershell.exe -NoProfile -NonInteractive -EncodedCommand $wait ';' new-tab --title $ordinary --suppressApplicationTitle powershell.exe -NoProfile -NonInteractive -EncodedCommand $wait
+    # Terminal may start behind another window. Require the ordinary tab to
+    # be selected here, then require exact foreground focus after the jump.
+    $fixture = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $ordinary)
+    Wait-ForCondition {
+        [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
+            [System.Windows.Automation.TreeScope]::Children, $fixture)
+    } "Fixture did not open with the ordinary tab selected."
+    $app = Start-Process $path -WorkingDirectory (Split-Path $path) -PassThru
+    Wait-ForCondition { $app.Refresh(); $app.MainWindowHandle -ne 0 } "Multiplet did not start."
+    $form = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+    Wait-ForCondition { @((Get-GridRows) | Where-Object Name -like "$token-*").Count -eq 2 } "Expected two background Codex tabs."
+    $rows = @(Get-GridRows)
+    $ready = $rows | Where-Object Name -eq "$token-A"
+    $waiting = $rows | Where-Object Name -eq "$token-B"
+    if ($ready.State -ne "Ready" -or $waiting.State -ne "Needs input" -or ($rows.Name -contains "$token-Editor")) {
+        throw "Incorrect status or ordinary-tab filtering."
+    }
+    Write-Output "PASS background tabs, status and ordinary title filtering"
+    [void][MultipletSmoke]::SetForegroundWindow($app.MainWindowHandle)
+    $ready.Link.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-ForCondition { Test-ForegroundTitle $titleA } "Session link did not focus the exact Ready tab."
+    Write-Output "PASS session link focus"
+    if ($IsolatedShortcuts) {
+        Start-Sleep -Milliseconds 500
+        # Only on an isolated desktop session. Global shortcuts re-scan every
+        # Terminal window and may jump to any newly arrived attention request.
+        foreach ($id in 1,2) {
+            $pending = @((Get-GridRows) | Where-Object State -eq 'Needs input')
+            if ($pending.Count -ne 1 -or $pending[0].Name -ne "$token-B") {
+                throw "Use a Windows account without other pending sessions for shortcut checks."
+            }
+            [void][MultipletSmoke]::SetForegroundWindow($app.MainWindowHandle)
+            if (![MultipletSmoke]::PostMessage($app.MainWindowHandle, 0x0312, [IntPtr]$id, [IntPtr]0)) {
+                throw "Could not post the shortcut message."
+            }
+            Wait-ForCondition { Test-ForegroundTitle $titleB } "Attention shortcut handler failed."
+            Write-Output "PASS attention message $id and exact tab focus"
+            if ($id -eq 1) {
+                Start-Sleep -Milliseconds 500
+                [void][MultipletSmoke]::SetForegroundWindow($app.MainWindowHandle)
+                $ready = (Get-GridRows) | Where-Object Name -eq "$token-A"
+                $ready.Link.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Wait-ForCondition { Test-ForegroundTitle $titleA } "Could not reset to Ready."
+                Start-Sleep -Milliseconds 500
+            }
+        }
+    }
+} finally {
+    if ($app -and !$app.HasExited) { [void]$app.CloseMainWindow() }
+    New-Item -ItemType File -Path $marker | Out-Null
+    Start-Sleep -Seconds 3
+    Remove-Item -LiteralPath $marker
+}
