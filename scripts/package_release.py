@@ -68,8 +68,6 @@ def check_output(complete=False):
         raise SystemExit("Release destination is missing verified archive files")
 
 
-check_output()
-
 for name in ("CodexMultiplet.exe", "VirtualDesktopAccessor.dll", "coreclr.dll"):
     data = (app / name).read_bytes()
     pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
@@ -117,12 +115,7 @@ with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=9) as package
 with ZipFile(archive) as package:
     if set(package.namelist()) != names or package.testzip() is not None:
         raise SystemExit("Archive contents failed verification")
-
-check_output()
-output.mkdir(parents=True, exist_ok=True)
-for path in files:
-    destination = output / path.relative_to(app)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(path, destination)
+    check_output()
+    package.extractall(output)
 check_output(complete=True)
 print(f"Verified {len(files)} Windows x64 release files")

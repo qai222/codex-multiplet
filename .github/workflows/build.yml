@@ -23,7 +23,11 @@ jobs:
       - name: Run portable tests
         run: dotnet run --project tests/CodexMultiplet.Tests.csproj --configuration Release
       - name: Publish and verify self-contained Windows x64 package
-        run: ./publish.sh
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            export UpdateRepository="$GITHUB_REPOSITORY" Version="${GITHUB_REF_NAME#v}"
+          fi
+          ./publish.sh
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: CodexMultiplet-win-x64
@@ -34,8 +38,12 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  compatibility:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/compatibility.yml
+
   release:
-    needs: build
+    needs: [build, compatibility]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10

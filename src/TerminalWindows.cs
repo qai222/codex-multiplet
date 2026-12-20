@@ -6,12 +6,9 @@ namespace CodexMultiplet;
 
 internal sealed class TerminalWindows(WindowsDesktop desktops)
 {
-    public IReadOnlySet<TerminalWindow> Unavailable { get; private set; } = new HashSet<TerminalWindow>();
-
-    public IReadOnlyList<TerminalSnapshot> Scan()
+    public (List<TerminalSnapshot> Tabs, HashSet<TerminalWindow> Unavailable) Scan()
     {
         var unavailable = new HashSet<TerminalWindow>();
-        Unavailable = unavailable;
         var windows = new List<TerminalWindow>();
         var processes = new HashSet<uint>();
         foreach (Process process in Process.GetProcessesByName("WindowsTerminal"))
@@ -41,63 +38,49 @@ internal sealed class TerminalWindows(WindowsDesktop desktops)
             foreach (TerminalTabs.Tab tab in tabs.Tabs)
             {
                 if (tab.Title is { } title)
-                    snapshots.Add(new TerminalSnapshot(window, desktopId, title, tab.Index));
+                    snapshots.Add(new TerminalSnapshot(window, desktopId, title, tab.Index, tab.RuntimeId));
             }
         }
-        return snapshots;
+        return (snapshots, unavailable);
     }
 
-    public TerminalSnapshot? Read(SessionTarget target)
+    public Guid Locate(SessionTarget target, bool needsInput)
     {
-        using TerminalTabs? tabs = ReadTabs(target.Window, out Guid desktopId);
-        TerminalTabs.Tab? tab = FindUnique(tabs, target);
-        return tab?.Title is { } title ? new TerminalSnapshot(target.Window, desktopId, title, tab.Index) : null;
+        using var tabs = ReadTabs(target.Window, out Guid desktop);
+        var tab = Find(tabs, target);
+        return tab != null && (!needsInput || tab.Title?.State == SessionState.NeedsInput)
+            ? desktop : Guid.Empty;
     }
 
-    public bool Select(SessionTarget target, Guid desktopId, bool needsInput, CancellationToken token)
+    public bool Select(SessionTarget target, Guid desktop, bool needsInput, CancellationToken token)
     {
-        // The provider exposes a default Switch action. Some implementations
-        // support accSelect instead, so try that with a fresh tree if needed.
-        foreach (bool defaultAction in new[] { true, false })
+        using (var tabs = ReadTabs(target.Window, out Guid current))
         {
-            if (token.IsCancellationRequested)
+            var tab = Find(tabs, target);
+            if (tabs == null || tab == null || current != desktop || token.IsCancellationRequested ||
+                (needsInput && tab.Title?.State != SessionState.NeedsInput))
                 return false;
+            if (IsSelected(tabs, tab))
+                return true;
+            if (!tab.TrySelect(target, needsInput, token))
+                return false;
+        }
 
-            using (TerminalTabs? tabs = ReadTabs(target.Window, out Guid currentDesktop))
+        // The accessibility action may finish asynchronously.
+        for (int attempt = 0; attempt < 12 && !token.IsCancellationRequested; attempt++)
+        {
+            using var tabs = ReadTabs(target.Window, out Guid current);
+            var tab = Find(tabs, target);
+            if (tabs != null)
             {
-                TerminalTabs.Tab? tab = FindUnique(tabs, target);
-                if (token.IsCancellationRequested || tabs is null || tab is null || desktopId != currentDesktop ||
-                    (needsInput && tab.Title?.State != SessionState.NeedsInput))
+                if (tab == null || current != desktop)
                     return false;
-
                 if (IsSelected(tabs, tab))
-                    return !token.IsCancellationRequested;
-
-                if (!MatchesDesktop(target.Window, desktopId) || token.IsCancellationRequested)
-                    return false;
-                if (!tab.TrySelect(target, needsInput, defaultAction, token))
-                    continue;
+                    return true;
             }
-
-            // The action is asynchronous. Verify using current accessibility
-            // state and identity rather than trusting the action's HRESULT.
-            for (int attempt = 0; attempt < 12; attempt++)
-            {
-                if (token.IsCancellationRequested)
-                    return false;
-                if (IsSelected(target, desktopId))
-                    return !token.IsCancellationRequested;
-                Thread.Sleep(50);
-            }
+            Thread.Sleep(50);
         }
         return false;
-    }
-
-    public bool IsSelected(SessionTarget target, Guid desktopId)
-    {
-        using TerminalTabs? tabs = ReadTabs(target.Window, out Guid currentDesktop);
-        TerminalTabs.Tab? tab = FindUnique(tabs, target);
-        return desktopId == currentDesktop && tabs is not null && tab is not null && IsSelected(tabs, tab);
     }
 
     public static bool Focus(TerminalWindow window)
@@ -124,46 +107,27 @@ internal sealed class TerminalWindows(WindowsDesktop desktops)
             return null;
 
         TerminalTabs? tabs = null;
-        bool success = false;
         try
         {
             desktopId = desktops.DesktopOf(window.Handle);
             if (desktopId == Guid.Empty)
                 return null;
             tabs = TerminalTabs.Open(window.Handle);
-            if (tabs is null || !MatchesDesktop(window, desktopId))
-                return null;
-
-            success = true;
-            return tabs;
+            if (tabs != null && IsCurrentWindow(window) && desktopId == desktops.DesktopOf(window.Handle))
+                return tabs;
         }
-        catch (Exception error) when (error is COMException or InvalidComObjectException or UnauthorizedAccessException or ArgumentException)
-        {
-            return null;
-        }
-        finally
-        {
-            if (!success)
-                tabs?.Dispose();
-        }
+        catch (Exception error) when (TerminalTabs.AccessibilityError(error)) { }
+        tabs?.Dispose();
+        return null;
     }
 
-    private bool MatchesDesktop(TerminalWindow window, Guid desktopId)
+    private static TerminalTabs.Tab? Find(TerminalTabs? tabs, SessionTarget target)
     {
-        try
-        {
-            return desktopId != Guid.Empty && IsCurrentWindow(window) && desktops.DesktopOf(window.Handle) == desktopId;
-        }
-        catch (Exception error) when (error is COMException or InvalidComObjectException or UnauthorizedAccessException or ArgumentException)
-        {
-            return false;
-        }
-    }
-
-    private static TerminalTabs.Tab? FindUnique(TerminalTabs? tabs, SessionTarget target)
-    {
-        TerminalTabs.Tab[]? matches = tabs?.Tabs.Where(tab => tab.Title?.Id == target.SessionId).Take(2).ToArray();
-        return matches is { Length: 1 } ? matches[0] : null;
+        if (tabs == null) return null;
+        var matches = tabs.Tabs.Where(tab => tab.Title?.Id == target.SessionId);
+        if (target.TabId != null)
+            matches = matches.Where(tab => tab.RuntimeId == target.TabId);
+        return matches.Take(2).ToArray() is [var match] ? match : null;
     }
 
     private static bool IsSelected(TerminalTabs tabs, TerminalTabs.Tab tab)

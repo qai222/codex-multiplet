@@ -1,5 +1,17 @@
 using CodexMultiplet;
 
+if (args.Length > 0)
+{
+    if (args.Length is not (4 or 5) || args[0] != "--check-title")
+        throw new ArgumentException("Expected --check-title title name state [id|caption]");
+    var title = CodexTitle.Parse(args[1]) ?? throw new Exception("Unrecognized Codex title");
+    Equal(args[2], title.Name);
+    Equal(args[3], title.State.ToString());
+    if (args.Length == 5)
+        Equal(args[4], title.HasSessionId ? "id" : "caption");
+    return 0;
+}
+
 var tests = new (string Name, Action Check)[]
 {
     ("Codex title formats", TitleFormats),
@@ -10,13 +22,14 @@ var tests = new (string Name, Action Check)[]
     ("Stable numbering and automatic whole-window moves", DesktopMoves),
     ("Automatic tab reassociation after source window closes", TabMoves),
     ("Multiple windows showing the same thread", ResumedThreadTwice),
-    ("Stale clicks", StaleLinks),
-    ("Duplicate tabs cannot be targeted", DuplicateTabs),
+    ("Native identity survives tab reorder", TabIdentity),
+    ("Indistinguishable tabs stay blocked", DuplicateTabs),
     ("Unverified captions need evidence", CaptionEvidence),
     ("Interrupted scan and recovery", Recovery),
     ("Default title Unicode and delimiters", UnicodeTitles),
     ("Thread names with Codex prefix", CodexPrefix),
-    ("Attention shortcuts", AttentionTests.Run)
+    ("Attention shortcuts", AttentionTests.Run),
+    ("Stable updates, checksum and existing installations", UpdateTests.Run)
 };
 
 int failures = 0;
@@ -78,16 +91,15 @@ static void DefaultWindows()
     var first = Sample(1, 1, 1) with { Title = CodexTitle.Parse("⠇ " + caption)! };
     var second = Sample(2, 1, 2) with { Title = CodexTitle.Parse(caption)! };
     var idle = first with { Title = second.Title };
-    var target = index.Update([first], false).Rows.Single().Target;
-    Equal(true, SessionIndex.Matches(target, idle));
-    Equal(false, SessionIndex.Matches(target, second));
-    Equal(false, SessionIndex.Matches(target, first with { Title = CodexTitle.Parse("Improve sample charts | another")! }));
-    Equal(false, SessionIndex.Matches(target, first with { Title = CodexTitle.Parse("Other | example_long_folder_n...")! }));
-    var view = index.Update([idle, second], true);
-    Equal(2, view.Rows.Count);
-    Equal(1, view.Rows[0].Number);
-    Equal(2, view.Rows[1].Number);
-    Equal(2, index.Update([idle, second], true).Rows.Count);
+    var target = index.Update([first]).Single().Target;
+    Equal(target, idle.Target);
+    Equal(false, target == second.Target);
+    Equal(false, target == (first with { Title = CodexTitle.Parse("Improve sample charts | another")! }).Target);
+    var view = index.Update([idle, second]);
+    Equal(2, view.Count);
+    Equal(1, view[0].Number);
+    Equal(2, view[1].Number);
+    Equal(2, index.Update([idle, second]).Count);
 }
 
 static void IgnoreOtherTitles()
@@ -107,47 +119,47 @@ static void IgnoreOtherTitles()
 static void OnePerTab()
 {
     var index = new SessionIndex();
-    SessionView view = index.Update([Sample(1, 1, 1), Sample(1, 1, 2) with { TabIndex = 2 }, Sample(2, 1, 3)], false);
-    Equal(3, view.Rows.Count);
-    Equal("Same name", view.Rows[0].Name);
-    Equal("Same name", view.Rows[1].Name);
-    Equal(Id(1).ToString(), view.Rows[0].Target.SessionId);
-    Equal(Id(3).ToString(), view.Rows[2].Target.SessionId);
-    Equal(2, index.Update([Sample(1, 1, 2)], false).Rows.Single().Number);
-    Equal(Id(2).ToString(), index.Update([Sample(1, 1, 2)], false).Rows.Single().Target.SessionId);
-    Equal(0, index.Update([], false).Rows.Count);
+    var view = index.Update([Sample(1, 1, 1), Sample(1, 1, 2) with { TabIndex = 2 }, Sample(2, 1, 3)]);
+    Equal(3, view.Count);
+    Equal("Same name", view[0].Name);
+    Equal("Same name", view[1].Name);
+    Equal(Id(1).ToString(), view[0].Target.SessionId);
+    Equal(Id(3).ToString(), view[2].Target.SessionId);
+    Equal(2, index.Update([Sample(1, 1, 2)]).Single().Number);
+    Equal(Id(2).ToString(), index.Update([Sample(1, 1, 2)]).Single().Target.SessionId);
+    Equal(0, index.Update([]).Count);
 }
 
 static void DesktopMoves()
 {
     var index = new SessionIndex();
-    SessionView first = index.Update([Sample(1, 1, 1), Sample(2, 1, 2), Sample(3, 2, 3)], false);
-    Equal(1, first.Rows[0].Number);
-    Equal(2, first.Rows[1].Number);
-    Equal(1, first.Rows[2].Number);
+    var first = index.Update([Sample(1, 1, 1), Sample(2, 1, 2), Sample(3, 2, 3)]);
+    Equal(1, first[0].Number);
+    Equal(2, first[1].Number);
+    Equal(1, first[2].Number);
     TerminalSnapshot renamed = Sample(2, 1, 2) with { Title = new CodexTitle(Id(2).ToString(), "Renamed", SessionState.Running) };
-    Equal(2, index.Update([renamed], false).Rows.Single().Number);
-    SessionView moved = index.Update([Sample(3, 2, 3), Sample(2, 2, 2)], false);
-    Equal((Id(2), 2), (moved.Rows[1].DesktopId, moved.Rows[1].Number));
-    Equal(2, index.Update([Sample(2, 2, 2)], true).Rows.Single().Number);
+    Equal(2, index.Update([renamed, Sample(3, 2, 3)])[0].Number);
+    var moved = index.Update([Sample(3, 2, 3), Sample(2, 2, 2)]);
+    Equal((Id(2), 2), (moved[1].DesktopId, moved[1].Number));
+    Equal(2, index.Update([Sample(2, 2, 2)]).Single().Number);
 }
 
 static void TabMoves()
 {
     var index = new SessionIndex();
-    SessionRow original = index.Update([Sample(1, 1, 1)], false).Rows.Single();
-    index.Update([], false);
-    SessionView refreshed = index.Update([Sample(2, 1, 1)]);
-    Equal(false, SessionIndex.Matches(original.Target, Sample(2, 1, 1)));
-    Equal(Sample(2, 1, 1).Target, refreshed.Rows.Single().Target);
+    SessionRow original = index.Update([Sample(1, 1, 1)]).Single();
+    index.Update([]);
+    var refreshed = index.Update([Sample(2, 1, 1)]);
+    Equal(false, original.Target == Sample(2, 1, 1).Target);
+    Equal(Sample(2, 1, 1).Target, refreshed.Single().Target);
 }
 
 static void ResumedThreadTwice()
 {
     var index = new SessionIndex();
-    SessionView view = index.Update([Sample(1, 1, 1), Sample(2, 1, 1)], false);
-    Equal(2, view.Rows.Count);
-    Equal(false, view.Rows.Any(row => row.Ambiguous));
+    var view = index.Update([Sample(1, 1, 1), Sample(2, 1, 1)]);
+    Equal(2, view.Count);
+    Equal(false, view.Any(row => row.Ambiguous));
 }
 
 static void DuplicateTabs()
@@ -155,11 +167,11 @@ static void DuplicateTabs()
     var index = new SessionIndex();
     var a = Sample(1, 1, 1);
     var b = a with { TabIndex = 1 };
-    var rows = index.Update([a, b]).Rows;
+    var rows = index.Update([a, b]);
     Equal(2, rows.Count);
     Equal(true, rows.All(row => row.Ambiguous));
     Equal(false, rows[0].Number == rows[1].Number);
-    Equal(false, index.Update([b]).Rows.Single().Ambiguous);
+    Equal(false, index.Update([b]).Single().Ambiguous);
 }
 
 static void CaptionEvidence()
@@ -167,15 +179,12 @@ static void CaptionEvidence()
     var index = new SessionIndex();
     var idle = Sample(1, 1, 1) with { Title = CodexTitle.Parse("Editor | sample")! };
     var active = idle with { Title = CodexTitle.Parse("⠦ Editor | sample")! };
-    Equal(1, index.Update([idle]).HiddenTitles);
-    Equal(0, index.Update([idle]).Rows.Count);
-    Equal(true, index.Update([idle], true).Rows.Single().Unverified);
-    Equal(0, index.Update([idle]).Rows.Count);
-    int n = index.Update([active]).Rows.Single().Number;
-    Equal(n, index.Update([idle]).Rows.Single().Number);
-    Equal(0, index.Update([idle with { Window = new(2, 100) }]).Rows.Count);
-    Equal(0, index.Update([idle]).Rows.Count);
-    Equal(true, index.Update([active, idle with { TabIndex = 3 }]).Rows.Single().Ambiguous);
+    Equal(true, index.Update([idle]).Single().Unverified);
+    int n = index.Update([active]).Single().Number;
+    Equal(n, index.Update([idle]).Single().Number);
+    Equal(true, index.Update([idle with { Window = new(2, 100) }]).Single().Unverified);
+    Equal(true, index.Update([idle]).Single().Unverified);
+    Equal(true, index.Update([active, idle with { TabIndex = 3 }]).All(row => row.Ambiguous));
 }
 
 static void Recovery()
@@ -184,17 +193,17 @@ static void Recovery()
     var idle = Sample(2, 1, 1) with { Title = CodexTitle.Parse("Codex | sample")! };
     var active = idle with { Title = CodexTitle.Parse("⠦ Codex | sample")! };
     var approval = idle with { Title = CodexTitle.Parse("[ ! ] Action Required | Codex | sample")! };
-    var first = index.Update([active]).Rows.Single();
-    Equal(first.Number, index.Update([idle]).Rows.Single().Number);
+    var first = index.Update([active]).Single();
+    Equal(first.Number, index.Update([idle]).Single().Number);
     var inaccessible = new HashSet<TerminalWindow> { idle.Window };
     for (int i = 0; i < 4; i++)
-        Equal(0, index.Update([], unavailable: inaccessible).Rows.Count);
-    var recovered = index.Update([idle]).Rows.Single();
+        Equal(0, index.Update([], unavailable: inaccessible).Count);
+    var recovered = index.Update([idle]).Single();
     Equal(first.Number, recovered.Number);
     Equal(false, recovered.Unverified);
-    Equal(SessionState.NeedsInput, index.Update([approval]).Rows.Single().State);
+    Equal(SessionState.NeedsInput, index.Update([approval]).Single().State);
     index.Update([]);
-    Equal(0, index.Update([idle]).Rows.Count);
+    Equal(true, index.Update([idle]).Single().Unverified);
 }
 
 static void UnicodeTitles()
@@ -212,7 +221,7 @@ static void UnicodeTitles()
     Equal(SessionState.NeedsInput, CodexTitle.Parse("[ . ] Action Required | A | B | Ready")!.State);
     Equal(null, CodexTitle.Parse("codex | Ready | invalid"));
     var idle = Sample(1, 1, 1) with { Title = CodexTitle.Parse("notes | Ready")! };
-    Equal(0, new SessionIndex().Update([idle]).Rows.Count);
+    Equal(true, new SessionIndex().Update([idle]).Single().Unverified);
 }
 
 static void CodexPrefix()
@@ -228,20 +237,36 @@ static void CodexPrefix()
         Equal(active with { State = SessionState.NeedsInput }, CodexTitle.Parse($"{marker} Action Required | {caption}"));
     var index = new SessionIndex();
     var tab = Sample(1, 1, 1);
-    Equal(0, index.Update([tab with { Title = idle }]).Rows.Count);
-    var first = index.Update([tab with { Title = active }]).Rows.Single();
-    Equal(first.Number, index.Update([tab with { Title = idle }]).Rows.Single().Number);
+    Equal(true, index.Update([tab with { Title = idle }]).Single().Unverified);
+    var first = index.Update([tab with { Title = active }]).Single();
+    Equal(first.Number, index.Update([tab with { Title = idle }]).Single().Number);
     Equal(null, CodexTitle.Parse($"[ ! ] Action Required | codex | {Guid.Empty} | name"));
 }
 
-static void StaleLinks()
+static void TabIdentity()
 {
-    SessionTarget target = Sample(1, 1, 1).Target;
-    Equal(true, SessionIndex.Matches(target, Sample(1, 2, 1)));
-    Equal(false, SessionIndex.Matches(target, Sample(1, 1, 2)));
-    Equal(false, SessionIndex.Matches(target, Sample(2, 1, 1)));
-    Equal(false, SessionIndex.Matches(target, Sample(1, 1, 1) with { Window = new TerminalWindow(1, 300) }));
-    Equal(false, SessionIndex.Matches(target, null));
+    var index = new SessionIndex();
+    var first = Sample(1, 1, 1) with { TabId = "3.21" };
+    var second = first with { TabId = "3.22", TabIndex = 2 };
+    var rows = index.Update([first, second]);
+    Equal(false, rows.Any(r => r.Ambiguous));
+    Equal("Same name (tab 3)", rows[1].Name);
+    Equal(false, rows[0].Target == rows[1].Target);
+    var swapped = index.Update([second with { TabIndex = 0 }, first with { TabIndex = 2 }]);
+    Equal(rows[1].Target, swapped[0].Target);
+    Equal(rows[1].Number, swapped[0].Number);
+    Equal(false, rows[0].Target == (first with { Window = new(1, 300) }).Target);
+    Equal(true, index.Update([first, second with { TabId = null }]).All(r => r.Ambiguous));
+    Equal(true, index.Update([first, second with { TabId = first.TabId }]).All(r => r.Ambiguous));
+
+    var prompt = CodexTitle.Parse("[ ! ] Action Required | Review | lab")!;
+    var pending = index.Update([first with { Title = prompt }, second with { Title = prompt }]).ToArray();
+    var cycle = new AttentionCycle();
+    Equal(pending[0], cycle.Next(pending, false));
+    Equal(pending[1], cycle.Next(pending, false));
+    var idle = CodexTitle.Parse("Review | lab")!;
+    Equal(false, index.Update([first with { Title = idle }]).Single().Unverified);
+    Equal(true, index.Update([first with { Title = idle, TabId = "3.23" }]).Single().Unverified);
 }
 
 static TerminalSnapshot Sample(int handle, int desktop, int session)

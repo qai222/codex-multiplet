@@ -1,84 +1,59 @@
 namespace CodexMultiplet;
 
 internal readonly record struct TerminalWindow(nint Handle, uint ProcessId);
-internal readonly record struct SessionTarget(TerminalWindow Window, string SessionId);
+internal readonly record struct SessionTarget(TerminalWindow Window, string SessionId, string? TabId = null);
 
-internal sealed record TerminalSnapshot(TerminalWindow Window, Guid DesktopId, CodexTitle Title, int TabIndex = 0)
+internal sealed record TerminalSnapshot(TerminalWindow Window, Guid DesktopId, CodexTitle Title,
+    int TabIndex = 0, string? TabId = null)
 {
-    public SessionTarget Target => new(Window, Title.Id);
+    public SessionTarget Target => new(Window, Title.Id, TabId);
 }
 
 internal sealed record SessionRow(SessionTarget Target, Guid DesktopId, int Number,
     string Name, SessionState State, bool Ambiguous = false, bool Unverified = false);
 
-internal sealed record SessionView(IReadOnlyList<SessionRow> Rows, int HiddenTitles);
-
 internal sealed class SessionIndex
 {
-    // The ordinal is used only to distinguish copies for display. Never use a
-    // cached tab position to activate a session after a reorder or close.
-    private readonly record struct Slot(SessionTarget Target, int Copy);
-    private Dictionary<Slot, (Guid DesktopId, int Number)> numbers = [];
-    // A transient accessibility failure should not renumber every tab on recovery.
-    private Dictionary<Slot, (Guid DesktopId, int Number)> priorNumbers = [];
     private readonly Dictionary<Guid, int> lastNumber = [];
-    private HashSet<SessionTarget> activeCaptions = [];
+    private Dictionary<(SessionTarget, int), SessionRow> previous = [];
 
-    public SessionView Update(IEnumerable<TerminalSnapshot> observations, bool includeUnverified = false,
+    public IReadOnlyList<SessionRow> Update(IEnumerable<TerminalSnapshot> observations,
         IReadOnlySet<TerminalWindow>? unavailable = null)
     {
-        var snapshots = observations.DistinctBy(s => (s.Window, s.TabIndex)).ToArray();
-        var nextNumbers = new Dictionary<Slot, (Guid DesktopId, int Number)>();
-        var nextCaptions = new HashSet<SessionTarget>();
-        var rows = new List<SessionRow>(snapshots.Length);
-        int hidden = 0;
-        foreach (var group in snapshots.GroupBy(s => s.Target))
+        var next = new Dictionary<(SessionTarget, int), SessionRow>();
+        var rows = new List<SessionRow>();
+        foreach (var group in observations.GroupBy(s => (s.Window, s.Title.Id)))
         {
-            bool ambiguous = group.Count() > 1;
-            int copy = 0;
-            foreach (var snapshot in group)
+            // Use the ordinal only to label duplicate captions, never to select a tab.
+            bool duplicate = group.Count() > 1;
+            bool ambiguous = duplicate && (group.Any(s => s.TabId == null) ||
+                group.DistinctBy(s => s.TabId).Count() != group.Count());
+            foreach (var tab in group)
             {
-                var title = snapshot.Title;
-                // An arbitrary idle "name | folder" is weak evidence. Require
-                // a Codex activity signal in the same window on this or a
-                // preceding continuous scan, unless the user opts in.
+                var key = (tab.Target, ambiguous ? tab.TabIndex : 0);
+                previous.TryGetValue(key, out var old);
+                int number = old?.Number ?? 0;
+                if (old?.DesktopId != tab.DesktopId)
+                {
+                    number = lastNumber.GetValueOrDefault(tab.DesktopId) + 1;
+                    lastNumber[tab.DesktopId] = number;
+                }
+                var title = tab.Title;
                 bool unverified = !title.HasSessionId && title.State == SessionState.Ready &&
-                    (ambiguous || !activeCaptions.Contains(snapshot.Target));
-                if (unverified && !includeUnverified)
-                {
-                    hidden++;
-                    continue;
-                }
-                if (!title.HasSessionId && !unverified && !ambiguous)
-                    nextCaptions.Add(snapshot.Target);
-
-                var slot = new Slot(snapshot.Target, copy++);
-                if ((!numbers.TryGetValue(slot, out var previous) &&
-                    !priorNumbers.TryGetValue(slot, out previous)) || previous.DesktopId != snapshot.DesktopId)
-                {
-                    int number = lastNumber.GetValueOrDefault(snapshot.DesktopId) + 1;
-                    lastNumber[snapshot.DesktopId] = number;
-                    previous = (snapshot.DesktopId, number);
-                }
-                nextNumbers[slot] = previous;
-                rows.Add(new SessionRow(snapshot.Target, snapshot.DesktopId, previous.Number,
-                    title.Name, title.State, ambiguous, unverified));
+                    (ambiguous || old is not { Unverified: false, Ambiguous: false });
+                string name = duplicate ? $"{title.Name} (tab {tab.TabIndex + 1})" : title.Name;
+                var row = new SessionRow(tab.Target, tab.DesktopId, number, name, title.State, ambiguous, unverified);
+                rows.Add(row);
+                next[key] = row;
             }
         }
-        // An inaccessible tab strip supplies no evidence of a tab closing.
-        // Preserve verified names only while the same HWND and PID still exist.
-        if (unavailable is { Count: > 0 })
-        {
-            nextCaptions.UnionWith(activeCaptions.Where(t => unavailable.Contains(t.Window)));
-            foreach (var entry in numbers)
-                if (unavailable.Contains(entry.Key.Target.Window))
-                    nextNumbers.TryAdd(entry.Key, entry.Value);
-        }
-        activeCaptions = nextCaptions;
-        priorNumbers = numbers;
-        numbers = nextNumbers;
-        return new SessionView(rows, hidden);
-    }
 
-    public static bool Matches(SessionTarget target, TerminalSnapshot? current) => current?.Target == target;
+        // An inaccessible window supplies no evidence that a tab closed.
+        if (unavailable is { Count: > 0 })
+            foreach (var entry in previous)
+                if (unavailable.Contains(entry.Value.Target.Window))
+                    next.TryAdd(entry.Key, entry.Value);
+        previous = next;
+        return rows;
+    }
 }

@@ -3,7 +3,7 @@ using Accessibility;
 
 namespace CodexMultiplet;
 
-// Keep MSAA references on the calling STA thread and release them after each
+// Keep MSAA references on the calling thread and release them after each
 // observation or selection. Unlike the UI Automation tree, the MSAA client
 // tree exposes Terminal's tabs even while its window is on another desktop.
 internal sealed class TerminalTabs : IDisposable
@@ -12,7 +12,6 @@ internal sealed class TerminalTabs : IDisposable
     private const int PageTab = 0x25;
     private const int PageTabList = 0x3c;
     private const int Selected = 0x2;
-    private const int TakeSelection = 0x2;
     private const int MaxDepth = 32;
     private const int MaxNodes = 4096;
 
@@ -23,9 +22,9 @@ internal sealed class TerminalTabs : IDisposable
     public IReadOnlyList<Tab> Tabs => tabs;
 
     internal sealed record Tab(IAccessible Accessible, int ChildId, int Index,
-        CodexTitle? Title, bool IsSelected)
+        CodexTitle? Title, bool IsSelected, string? RuntimeId)
     {
-        public bool TrySelect(SessionTarget target, bool needsInput, bool defaultAction, CancellationToken token)
+        public bool TrySelect(SessionTarget target, bool needsInput, CancellationToken token)
         {
             try
             {
@@ -37,18 +36,23 @@ internal sealed class TerminalTabs : IDisposable
                     token.IsCancellationRequested)
                     return false;
 
-                if (defaultAction)
-                    Accessible.accDoDefaultAction(ChildId);
-                else
-                    Accessible.accSelect(TakeSelection, ChildId);
+                try { Accessible.accDoDefaultAction(ChildId); }
+                catch (COMException error) when (error.HResult == unchecked((int)0x80004001) && !token.IsCancellationRequested)
+                {
+                    Accessible.accSelect(2, ChildId); // SELFLAG_TAKESELECTION for providers without a default action
+                }
                 return true;
             }
-            catch (Exception error) when (error is COMException or InvalidComObjectException or UnauthorizedAccessException or ArgumentException or InvalidCastException)
+            catch (Exception error) when (AccessibilityError(error))
             {
                 return false;
             }
         }
     }
+
+    internal static bool AccessibilityError(Exception error) =>
+        error is COMException or InvalidComObjectException or InvalidOperationException
+            or UnauthorizedAccessException or ArgumentException or InvalidCastException;
 
     private readonly record struct Element(IAccessible Accessible, int ChildId);
 
@@ -68,13 +72,13 @@ internal sealed class TerminalTabs : IDisposable
 
             // The first tab list is the tab strip, above the selected tab's
             // content. Only traverse its descendants to collect tab items.
-            if (!tree.FindTabList(new Element(root, ChildIdSelf), 0) || tree.tabs.Count == 0)
+            if (!tree.Visit(new Element(root, ChildIdSelf), 0, false) || tree.tabs.Count == 0)
                 return null;
 
             success = true;
             return tree;
         }
-        catch (Exception error) when (error is COMException or InvalidComObjectException or InvalidOperationException or UnauthorizedAccessException or ArgumentException or InvalidCastException)
+        catch (Exception error) when (AccessibilityError(error))
         {
             return null;
         }
@@ -85,46 +89,60 @@ internal sealed class TerminalTabs : IDisposable
         }
     }
 
-    private bool FindTabList(Element element, int depth)
-    {
-        CheckTraversal(depth);
-        if (Equals(element.Accessible.get_accRole(element.ChildId), PageTabList))
-        {
-            foreach (Element child in Children(element))
-                CollectTabs(child, depth + 1);
-            return true;
-        }
-
-        foreach (Element child in Children(element))
-        {
-            if (FindTabList(child, depth + 1))
-                return true;
-        }
-        return false;
-    }
-
-    private void CollectTabs(Element element, int depth)
-    {
-        CheckTraversal(depth);
-        if (Equals(element.Accessible.get_accRole(element.ChildId), PageTab))
-        {
-            string? name = element.Accessible.get_accName(element.ChildId);
-            if (name is null || element.Accessible.get_accState(element.ChildId) is not int state)
-                throw new InvalidOperationException("The tab's accessibility properties are unavailable.");
-
-            tabs.Add(new Tab(element.Accessible, element.ChildId, tabs.Count,
-                CodexTitle.Parse(name), (state & Selected) != 0));
-            return;
-        }
-
-        foreach (Element child in Children(element))
-            CollectTabs(child, depth + 1);
-    }
-
-    private void CheckTraversal(int depth)
+    private bool Visit(Element element, int depth, bool inStrip)
     {
         if (depth > MaxDepth || ++visited > MaxNodes)
             throw new InvalidOperationException("The Terminal accessibility tree exceeded its traversal limits.");
+
+        var (accessible, id) = element;
+        object? role = accessible.get_accRole(id);
+        if (inStrip && Equals(role, PageTab))
+        {
+            if (accessible.get_accName(id) is not string name || accessible.get_accState(id) is not int state)
+                throw new InvalidOperationException("The tab's accessibility properties are unavailable.");
+            var title = CodexTitle.Parse(name);
+            tabs.Add(new Tab(accessible, id, tabs.Count, title, (state & Selected) != 0,
+                title == null || id != ChildIdSelf ? null : RuntimeId(accessible)));
+            return false;
+        }
+
+        bool strip = inStrip || Equals(role, PageTabList);
+        foreach (Element child in Children(element))
+            if (Visit(child, depth + 1, strip) && !strip)
+                return true;
+        return strip;
+    }
+
+    // Windows Terminal exposes the tab's runtime ID through its MSAA bridge
+    // even when the window is hidden on another virtual desktop.
+    private string? RuntimeId(IAccessible tab)
+    {
+        if (tab is not IServiceProvider provider)
+            return null;
+        Guid iid = typeof(IAccessibleEx).GUID;
+        try
+        {
+            if (provider.QueryService(ref iid, ref iid, out var bridge) != 0 || bridge == null)
+                return null;
+            references.Add(bridge);
+            return bridge.GetRuntimeId(out var parts) == 0 && parts is { Length: > 0 }
+                ? string.Join(".", parts) : null;
+        }
+        catch (Exception error) when (AccessibilityError(error)) { return null; }
+    }
+
+    [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IServiceProvider
+    {
+        [PreserveSig] int QueryService(ref Guid service, ref Guid iid, out IAccessibleEx? result);
+    }
+
+    [ComImport, Guid("F8B80ADA-2C44-48D0-89BE-5FF23C9CD875"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAccessibleEx
+    {
+        void GetObjectForChild(int child, out nint result);
+        void GetIAccessiblePair(out nint result, out int child);
+        [PreserveSig] int GetRuntimeId([MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_I4)] out int[] parts);
     }
 
     private IReadOnlyList<Element> Children(Element element)
@@ -167,8 +185,7 @@ internal sealed class TerminalTabs : IDisposable
 
     public void Dispose()
     {
-        // Each marshaled interface is an acquisition, including multiple
-        // appearances of the same COM identity.
+        // Each marshaled interface is an acquisition, including repeated COM identities.
         foreach (object reference in references.AsEnumerable().Reverse())
         {
             try { Marshal.ReleaseComObject(reference); }

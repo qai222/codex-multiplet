@@ -24,7 +24,7 @@ printf '%s  %s\n' "$tracker_license_sum" "$tracker_stage/VirtualDesktopAccessor.
     --configuration Release --runtime win-x64 --self-contained true \
     --output "$tracker_stage/app" --artifacts-path "$tracker_stage/artifacts" \
     -p:DebugSymbols=false -p:DebugType=None -p:ContinuousIntegrationBuild=true \
-    -p:PathMap="$tracker_root=/_/"
+    -p:IncludeSourceRevisionInInformationalVersion=false -p:PathMap="$tracker_root=/_/"
 cp -- "$tracker_stage"/VirtualDesktopAccessor.dll "$tracker_stage"/VirtualDesktopAccessor.LICENSE.txt \
     "$tracker_root/LICENSE" "$tracker_root/README.md" "$tracker_stage/app/"
 python3 "$tracker_root/scripts/package_release.py" "$tracker_root" "$tracker_stage" "$tracker_archive" "$tracker_output"

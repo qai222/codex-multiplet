@@ -6,10 +6,11 @@ internal sealed class TrackerForm : Form
     private readonly TerminalWorker worker = new();
     private readonly AttentionCycle attention = new();
     private AttentionHotKeys? hotKeys;
-    private readonly CheckBox unverified = new() { Text = "Include unverified titles", AutoSize = true, Anchor = AnchorStyles.Left };
+    private readonly CheckBox verifiedOnly = new() { Text = "Verified only", AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly SessionIndex index = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 2000 };
     private readonly Label status = new() { AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 7, 0, 0) };
+    private readonly Button update = new() { Visible = false, AutoSize = true };
     private readonly Button refresh = new() { Text = "Refresh", AutoSize = true };
     private readonly CheckBox topmost = new() { Text = "Always on top", AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly DataGridView grid = new()
@@ -31,6 +32,7 @@ internal sealed class TrackerForm : Form
 
     private IReadOnlyList<DisplayRow> displayed = [];
     private bool navigationInProgress;
+    private DateTime nextUpdateCheck;
     private Task<bool>? scanning;
     private string? setupMessage;
 
@@ -40,15 +42,14 @@ internal sealed class TrackerForm : Form
     {
         this.desktops = desktops;
 
-
         Text = "Codex Multiplet";
         ClientSize = new Size(620, 290);
         MinimumSize = new Size(500, 180);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
 
-        var toolbar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
-        toolbar.Controls.AddRange([refresh, topmost, unverified]);
+        var toolbar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        toolbar.Controls.AddRange([refresh, topmost, verifiedOnly, update]);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 3 };
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -71,10 +72,19 @@ internal sealed class TrackerForm : Form
             SortMode = DataGridViewColumnSortMode.NotSortable
         });
 
+        update.Click += async (_, _) => await InstallUpdateAsync();
         refresh.Click += async (_, _) => await RefreshAsync();
-        unverified.CheckedChanged += async (_, _) => await RefreshAsync();
+        verifiedOnly.CheckedChanged += async (_, _) => await RefreshAsync();
         topmost.CheckedChanged += (_, _) => TopMost = topmost.Checked;
-        timer.Tick += async (_, _) => await RefreshAsync();
+        timer.Tick += async (_, _) =>
+        {
+            if (DateTime.UtcNow >= nextUpdateCheck && !update.Visible)
+            {
+                nextUpdateCheck = DateTime.UtcNow.AddDays(1);
+                _ = CheckUpdatesAsync();
+            }
+            await RefreshAsync();
+        };
         grid.CellContentClick += async (_, args) => await FollowLinkAsync(args.RowIndex, args.ColumnIndex);
         grid.KeyDown += async (_, args) =>
         {
@@ -118,6 +128,46 @@ internal sealed class TrackerForm : Form
         await RefreshAsync();
     }
 
+    private async Task CheckUpdatesAsync()
+    {
+        try
+        {
+            var release = await ReleaseUpdate.CheckAsync();
+            if (release == null || IsDisposed) return;
+            update.Tag = release;
+            update.Text = $"Install {release.Tag}";
+            update.Visible = true;
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or
+            System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            // An offline update check must not interrupt local tracking.
+        }
+    }
+
+    private async Task InstallUpdateAsync()
+    {
+        if (update.Tag is not ReleaseUpdate release) return;
+        update.Enabled = false;
+        try
+        {
+            string path = await release.InstallAsync();
+            if (IsDisposed) return;
+            hotKeys?.Dispose();
+            hotKeys = null;
+            using var next = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path)
+                { WorkingDirectory = Path.GetDirectoryName(path)! });
+            Close();
+        }
+        catch (Exception error)
+        {
+            if (IsDisposed) return;
+            hotKeys ??= new AttentionHotKeys(Handle);
+            update.Enabled = true;
+            MessageBox.Show(this, error.Message, "Couldn’t start the update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
@@ -141,12 +191,12 @@ internal sealed class TrackerForm : Form
     {
         try
         {
-            var (snapshots, unavailable) = await worker.Run(t => (t.Scan(), t.Unavailable));
+            var (snapshots, unavailable) = await worker.Run(t => t.Scan());
             if (IsDisposed)
                 return false;
             var byId = desktops.ReadDesktops().ToDictionary(desktop => desktop.Id);
-            SessionView view = index.Update(snapshots, unverified.Checked, unavailable);
-            DisplayRow[] rows = view.Rows
+            var sessions = index.Update(snapshots, unavailable);
+            DisplayRow[] rows = sessions.Where(s => !verifiedOnly.Checked || !s.Unverified)
                 .OrderBy(row => byId.GetValueOrDefault(row.DesktopId)?.Index ?? int.MaxValue)
                 .ThenBy(row => row.Number)
                 .Select(row => new DisplayRow(row, byId.GetValueOrDefault(row.DesktopId)?.Name ?? "Desktop unavailable"))
@@ -159,8 +209,8 @@ internal sealed class TrackerForm : Form
                 notices.Add($"Couldn’t read {unavailable.Count} Terminal window(s). Try Refresh.");
             if (rows.Any(r => r.Session.Ambiguous))
                 notices.Add("Duplicate sessions or titles. Move matching tabs into separate windows.");
-            if (view.HiddenTitles > 0)
-                notices.Add($"{view.HiddenTitles} unverified title(s) hidden. Enable Include unverified titles to show them.");
+            if (sessions.Count > rows.Length)
+                notices.Add($"{sessions.Count - rows.Length} unverified title(s) hidden.");
             else if (rows.Length == 0)
                 notices.Add("No matching tabs. Check the Codex title settings in the README.");
             status.Text = string.Join(Environment.NewLine, notices.Where(x => x != null));
@@ -174,7 +224,7 @@ internal sealed class TrackerForm : Form
         }
     }
 
-    private static bool IntegrationError(Exception error) => error is InvalidOperationException or TimeoutException
+    private static bool IntegrationError(Exception error) => error is InvalidOperationException or TimeoutException or OperationCanceledException
         or System.Runtime.InteropServices.COMException or UnauthorizedAccessException;
 
     private void RenderRows(DisplayRow[] rows)
@@ -212,7 +262,7 @@ internal sealed class TrackerForm : Form
         bool shortcut = row is null;
         Task<bool>? pending = shortcut ? RefreshAsync() : scanning;
         navigationInProgress = true;
-        refresh.Enabled = unverified.Enabled = false;
+        refresh.Enabled = verifiedOnly.Enabled = false;
         try
         {
             if ((pending != null && !await pending) || IsDisposed)
@@ -235,37 +285,28 @@ internal sealed class TrackerForm : Form
                 return;
             }
             var target = row.Target;
-            var current = await worker.Run(t => t.Read(target));
-            if (IsDisposed)
-                return;
-            if (!SessionIndex.Matches(target, current) || current is null || (shortcut && current.Title.State != SessionState.NeedsInput))
+            Guid desktop = await worker.Run(t => t.Locate(target, shortcut));
+            if (IsDisposed) return;
+            if (desktop == Guid.Empty)
             {
                 status.Text = "The tab changed or is no longer unique. Try Refresh.";
                 return;
             }
-            if (!await desktops.SwitchAsync(current.DesktopId))
+            if (!await desktops.SwitchAsync(desktop))
             {
                 status.Text = "Couldn’t switch to the session’s desktop. Try Refresh.";
                 return;
             }
-            if (IsDisposed)
-                return;
-            TerminalWindows.Focus(target.Window);
-            if (!await worker.Run((t, token) => t.Select(target, current.DesktopId, shortcut, token)))
-            {
-                status.Text = "Couldn’t select that tab. Check for duplicate or changed titles.";
-                return;
-            }
+            // Restore and focus first. Never take focus back after the user
+            // switches away during an accessibility call.
             for (int attempt = 0; attempt < 10 && !IsDisposed; attempt++)
             {
-                if (WindowsDesktop.GetCurrentDesktopId() != current.DesktopId)
+                if (WindowsDesktop.GetCurrentDesktopId() != desktop)
                     break;
                 if (TerminalWindows.Focus(target.Window))
                 {
-                    // A slow accessibility provider may have yielded long enough
-                    // for the user to switch away. Do not steal focus back.
-                    bool selected = await worker.Run(t => t.IsSelected(target, current.DesktopId));
-                    if (selected && WindowsDesktop.GetCurrentDesktopId() == current.DesktopId &&
+                    bool selected = await worker.Run((t, token) => t.Select(target, desktop, shortcut, token));
+                    if (selected && WindowsDesktop.GetCurrentDesktopId() == desktop &&
                         TerminalWindows.IsFocused(target.Window))
                         return;
                     break;
@@ -289,7 +330,7 @@ internal sealed class TrackerForm : Form
         {
             navigationInProgress = false;
             if (!IsDisposed)
-                refresh.Enabled = unverified.Enabled = true;
+                refresh.Enabled = verifiedOnly.Enabled = true;
         }
     }
 

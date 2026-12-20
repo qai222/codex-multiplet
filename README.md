@@ -14,7 +14,7 @@ Use the Windows x64 ZIP from Releases. Compare its SHA-256 with the accompanying
 
 * Click a **desktop** to switch to it. Click a **session number** to switch, restore the Terminal window and select that tab. Press Enter on either link to use the keyboard.
 * **Ctrl+Alt+Page Down** jumps to the next session needing input. **Ctrl+Alt+Page Up** goes back. Both work while Multiplet is running, including when it is in the background. The panel reports shortcut conflicts.
-* The panel scans every two seconds. **Refresh** requests a scan. New tabs, closed tabs, tab reordering and moves are picked up automatically. Numbers are local to each desktop. Moving to a new window or desktop can assign a new number. An idle tab with a default title moved into another window needs fresh activity or **Include unverified titles**.
+* The panel scans every two seconds. **Refresh** requests a scan. New tabs, closed tabs, tab reordering and moves are picked up automatically. Numbers are local to each desktop. Moving to a new window or desktop can assign a new number.
 * **Always on top** controls floating above other apps. If automatic pinning fails, use Win+Tab and choose **Show this window on all desktops** on Multiplet's preview.
 
 ## Session detection
@@ -28,16 +28,16 @@ For reliable recognition of idle, unnamed and renamed sessions, add this key to 
 terminal_title = ["app-name", "status", "activity", "session-id", "thread-name"]
 ```
 
-The default CLI title also works for named sessions. Multiplet recognizes a spinner or action prompt with a name and folder, and keeps tracking that caption when it becomes idle. A plain `name | folder` could be any application. **Include unverified titles** shows idle candidates that lack activity evidence. A new session displaying only a project name needs a thread name (use `/rename`) or the ID format above.
+Default titles also work. Multiplet lists a plain `name | project` as **Unverified** until it sees activity or an action prompt on that tab. Other terminal programs can use this pattern. Choose **Verified only** to hide those candidates. A session displaying only a directory needs a thread name (use `/rename`) or the ID format above.
 
 * **Running** includes thinking and waiting for commands. **Needs input** follows the CLI action prompt. **Ready** indicates idle. **Unknown** indicates a recognized ID with an unfamiliar state.
-* The CLI may shorten names, directories or IDs. If two tabs in one window have the same identity, the session jump and attention shortcuts skip them. Use distinct names for default captions or enable session IDs. Two copies of the same ID in one window cannot be distinguished.
+* The CLI may shorten names, directories or IDs. For identical titles or IDs in one window, **(tab 3)** means the third Terminal tab, counting ordinary tabs too. Multiplet uses the Windows accessibility runtime ID for each jump. It skips ambiguous matches when Windows cannot distinguish the tabs.
 * Multiplet checks the current window and matching tab again before selection. Titles alone cannot prove that the CLI is running. A stale caption can survive a crash. Check the terminal before acting.
 * If Terminal accessibility is unavailable, keep both apps at the same privilege level and refresh. Desktop integration depends on the Windows build and the included VirtualDesktopAccessor version.
 
 ## Privacy
 
-Discovery reads Windows Terminal tab titles and window and desktop metadata locally. Multiplet does not inspect conversation transcripts, send keystrokes to terminals, install Codex hooks, change your configuration or contact a service. Titles and desktop names may contain private information. Check them before sharing screenshots.
+Discovery reads Windows Terminal tab titles and window and desktop metadata locally. Multiplet does not inspect conversation transcripts, send keystrokes to terminals, install Codex hooks or change your Codex configuration. Tagged builds contact GitHub for updates without sending tab or desktop information. Titles and desktop names may contain private information. Check them before sharing screenshots.
 
 ## Development
 
@@ -52,14 +52,24 @@ The test executable exercises title formats, recognition, tab identity, moves, n
 
 The release build downloads the pinned [VirtualDesktopAccessor](https://github.com/Ciantic/VirtualDesktopAccessor) binary and its license. The helper uses Windows desktop interfaces that may change. See [LICENSE](LICENSE) for Multiplet's MIT license. Codex Multiplet is an independent project and is unaffiliated with OpenAI.
 
-For a live smoke test, close any existing Multiplet instance and run the following from Windows PowerShell. This opens a disposable three-tab Terminal window with synthetic titles, exercises the packaged app and checks the foreground tab. Only in an isolated Windows session with no other Codex work, add `-IsolatedShortcuts` to exercise both shortcut message handlers. Those global shortcuts could otherwise focus a real session. This tests message handling without pressing physical keys.
+For a live smoke test, close any existing Multiplet instance and run the following from Windows PowerShell. This opens a disposable four-tab Terminal window with two identical synthetic Codex tabs, exercises the packaged app and checks the foreground tab. Only in an isolated Windows session with no other Codex work, add `-IsolatedShortcuts` to exercise both shortcut message handlers. Those global shortcuts could otherwise focus a real session. This tests message handling without pressing physical keys.
 
 ```powershell
 .\tests\windows-smoke.ps1 -Executable .\dist\win-x64\CodexMultiplet.exe
 ```
 
+## Updates
+
+Tagged builds check their original GitHub repository at startup and daily. **Install vX.Y.Z** downloads that version, checks the GitHub release asset's SHA-256 digest, then starts the new copy in a sibling folder called `CodexMultiplet-vX.Y.Z`. Keep the old copy for rollback. Open the new executable on future launches and update any pinned shortcuts. Existing folders are never overwritten. Local builds and pull-request artifacts have no update source.
+
+## Codex CLI compatibility
+
+From Linux or WSL with Python 3.10+, .NET 10 and Codex CLI installed, run `python3 scripts/check_codex.py`. It starts the CLI in a disposable terminal, renames a test thread locally and passes real terminal titles to the same parser the app uses. The probe uses a temporary home and dummy local provider. It needs no account or model call.
+
+GitHub Actions runs this check against the latest stable npm CLI daily at 08:23 UTC, on demand and before publishing a version tag. A failed check blocks publication. Inspect the captured titles in the Actions log, fix the parser and add a synthetic regression case. This check covers startup and idle titles. Action prompts and tab navigation have separate tests.
+
 ## Releases
 
-The build script uses Bash, curl, sha256sum and Python 3. It writes the extracted package under `dist/win-x64` and the ZIP and checksum under `dist`. GitHub Actions runs tests and builds the same package on pull requests and pushes to main. Pushing a release tag in the form `v1.2.3` also creates a GitHub Release with the verified ZIP and checksum.
+The build script uses Bash, curl, sha256sum and Python 3. It writes the extracted package under `dist/win-x64` and the ZIP and checksum under `dist`. GitHub Actions runs tests and builds the same package on pull requests and pushes to main. A tag like `v1.2.3` embeds the repository and version. Once the build and CLI check pass, the release job publishes the ZIP and checksum.
 
 Rebuild into a clean destination if the script reports an unexpected file. It leaves the existing file in place. A release retry compares both published files with the current build. Resolve any draft or mismatched assets manually before proceeding. The workflow never replaces published files.
