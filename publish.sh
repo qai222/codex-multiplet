@@ -29,7 +29,7 @@ printf '%s  %s\n' "$tracker_license_sum" "$tracker_stage/VirtualDesktopAccessor.
 cp -- "$tracker_stage"/VirtualDesktopAccessor.dll "$tracker_stage"/VirtualDesktopAccessor.LICENSE.txt \
     "$tracker_root/LICENSE" "$tracker_root/README.md" "$tracker_stage/app/"
 mkdir -- "$tracker_stage/app/docs"
-cp -- "$tracker_root/docs/"{development.md,light.png,dark.png} "$tracker_stage/app/docs/"
+cp -- "$tracker_root/docs/"{development.md,guide.md,jump.gif,light.png,dark.png} "$tracker_stage/app/docs/"
 python3 "$tracker_root/scripts/package_release.py" "$tracker_root" "$tracker_stage" "$tracker_archive" "$tracker_output"
 (
     cd -- "$tracker_stage"
