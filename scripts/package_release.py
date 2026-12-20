@@ -42,6 +42,7 @@ required = {
     "CodexMultiplet.exe", "CodexMultiplet.dll", "CodexMultiplet.deps.json",
     "CodexMultiplet.runtimeconfig.json", "coreclr.dll", "System.Windows.Forms.dll",
     "VirtualDesktopAccessor.dll", "VirtualDesktopAccessor.LICENSE.txt", "LICENSE", "README.md",
+    "docs/development.md", "docs/light.png", "docs/dark.png",
 }
 files = sorted(path for path in app.rglob("*") if path.is_file())
 names = {path.relative_to(app).as_posix() for path in files}
