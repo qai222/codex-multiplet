@@ -21,12 +21,14 @@ Use the Windows x64 ZIP from Releases. Compare its SHA-256 with the accompanying
 
 Windows Terminal must allow application titles. Remove custom tab titles and set `suppressApplicationTitle` to `false` in the Terminal profile. Each tab exposes one title. Separate panes in a split tab cannot be tracked individually.
 
-For reliable recognition of idle, unnamed and renamed sessions, add this key to the existing `[tui]` section of the Codex config (usually `~/.codex/config.toml` in the environment running Codex), or create the section if absent. Start new Codex sessions to apply it.
+To see **Ready** immediately, even after restarting Multiplet, have Codex include its state and session ID in the tab title. This layout keeps the session name first. Set `terminal_title` under the existing `[tui]` section in `~/.codex/config.toml` where Codex runs (inside WSL for a WSL tab). Create the section only if missing.
 
 ```toml
 [tui]
-terminal_title = ["app-name", "status", "activity", "session-id", "thread-name"]
+terminal_title = ["activity", "thread-name", "app-name", "status", "session-id"]
 ```
+
+The setting applies when you start Codex or resume a thread in a new CLI process. Open tabs can keep their previous format. The older `["app-name", "status", "activity", "session-id", "thread-name"]` order still works.
 
 Default titles also work. **Ready\*** means the tab looks idle, but other programs can use the same `name | project` title. The star disappears once Multiplet sees Codex activity or an action prompt on that tab. Restarting Multiplet clears that history. Choose **Verified only** to hide these matches. A session displaying only a directory needs a thread name (use `/rename`) or the ID format above.
 

@@ -19,23 +19,35 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
         if (title.StartsWith("● ", StringComparison.Ordinal))
             title = title[2..];
 
-        string[] fields = title.Split(Separator, 4, StringSplitOptions.None);
+        string[] fields = title.Split(Separator);
         if (fields.Length < 2)
             return null;
 
         bool needsInput = fields[0] is "[ ! ] Action Required" or "[ . ] Action Required";
-        if (!string.Equals(fields[needsInput ? 1 : 0], "codex", StringComparison.OrdinalIgnoreCase))
+        // Name-first titles end in "codex | status | id". Action prompts
+        // omit the status. Work from the end because names can contain pipes.
+        int start = needsInput ? 1 : 0;
+        int marker = fields.Length - (needsInput ? 2 : 3);
+        if (HasSpinner(fields[start]))
+            fields[start] = fields[start][2..];
+        if (marker >= start && fields[marker].Equals("codex", StringComparison.OrdinalIgnoreCase))
+        {
+            var explicitState = needsInput ? SessionState.NeedsInput : ParseState(fields[^2]);
+            if (ParseId(fields[^1]) is { } sessionId)
+            {
+                string thread = marker == start ? "Unnamed" : string.Join(Separator, fields[start..marker]);
+                return new CodexTitle(sessionId, thread, explicitState);
+            }
+            if (!needsInput && explicitState != SessionState.Unknown)
+                return null;
+        }
+
+        if (!fields[start].Equals("codex", StringComparison.OrdinalIgnoreCase))
             return ParseDefault(title, needsInput);
 
-        // An active spinner uses spaces on both sides, so the state, spinner,
-        // and session ID become one field. The idle and approval layouts use pipes.
-        string stateText = fields[1].Split(' ', 2)[0];
-        SessionState state = needsInput ? SessionState.NeedsInput : stateText switch
-        {
-            "Ready" => SessionState.Ready,
-            "Starting" or "Working" or "Thinking" or "Waiting" => SessionState.Running,
-            _ => SessionState.Unknown
-        };
+        // Original app-first format. An active spinner uses spaces on both
+        // sides, so the state, spinner and session ID become one field.
+        var state = needsInput ? SessionState.NeedsInput : ParseState(fields[1].Split(' ', 2)[0]);
         int nameStart = 3;
         int lastSpace = fields[1].LastIndexOf(' ');
         string? id = lastSpace >= 0 && !needsInput ? ParseId(fields[1][(lastSpace + 1)..]) : null;
@@ -56,6 +68,16 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
         return new CodexTitle(id, name.Length == 0 ? "Unnamed" : name, state);
     }
 
+    private static SessionState ParseState(string value) => value switch
+    {
+        "Ready" => SessionState.Ready,
+        "Starting" or "Working" or "Thinking" or "Waiting" => SessionState.Running,
+        _ => SessionState.Unknown
+    };
+
+    private static bool HasSpinner(string text) =>
+        text.Length >= 2 && Spinner.Contains(text[0]) && text[1] == ' ';
+
     private static CodexTitle? ParseDefault(string title, bool needsInput)
     {
         // CLI 0.179 defaults to "[spinner] thread name | project". A bare
@@ -68,7 +90,7 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
 
         string name = title[..end];
         string directory = title[(end + Separator.Length)..];
-        bool running = name.Length >= 2 && Spinner.Contains(name[0]) && name[1] == ' ';
+        bool running = HasSpinner(name);
         if (running)
             name = name[2..];
 

@@ -45,8 +45,8 @@ if (Get-Process CodexMultiplet -ErrorAction SilentlyContinue) {
 }
 $path = (Resolve-Path -LiteralPath $Executable).Path
 $token = "Smoke" + [guid]::NewGuid().ToString("N").Substring(0,8)
-$titleA = "codex | Ready | $([guid]::NewGuid()) | $token-A"
-$titleB = "[ ! ] Action Required | codex | $([guid]::NewGuid()) | $token-B"
+$titleA = "$token-A | codex | Ready | $([guid]::NewGuid())"
+$titleB = "[ ! ] Action Required | $token-B | codex | $([guid]::NewGuid())"
 $ordinary = "$token-Idle | project"
 $marker = Join-Path $env:TEMP "$token.done"
 # Bound the tab lifetime even if the smoke test itself is terminated.

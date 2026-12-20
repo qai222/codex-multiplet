@@ -15,6 +15,7 @@ if (args.Length > 0)
 var tests = new (string Name, Action Check)[]
 {
     ("Codex title formats", TitleFormats),
+    ("Explicit state with session name first", NameFirst),
     ("Default Codex titles and state transitions", DefaultTitles),
     ("Default captions stay scoped to their windows", DefaultWindows),
     ("Ordinary and incomplete titles", IgnoreOtherTitles),
@@ -66,6 +67,31 @@ static void TitleFormats()
     Equal(SessionState.Ready, CodexTitle.Parse($"codex | Ready | {id} | Action Required")!.State);
     Equal(SessionState.NeedsInput, CodexTitle.Parse($"[ ! ] Action Required | codex | {id} | Name")!.State);
     Equal(SessionState.NeedsInput, CodexTitle.Parse($"● [ . ] Action Required | codex | {id}")!.State);
+}
+
+static void NameFirst()
+{
+    const string id = "11111111-2222-4333-8444-55555...";
+    const string name = "Review | codex | notes";
+    var ready = new CodexTitle(id, name, SessionState.Ready);
+    Equal(ready, CodexTitle.Parse($"{name} | codex | Ready | {id}"));
+    Equal(ready with { State = SessionState.Running }, CodexTitle.Parse($"● ⠦ {name} | codex | Working | {id}"));
+    Equal(ready with { State = SessionState.Running }, CodexTitle.Parse($"{name} | codex | Waiting | {id}"));
+    Equal(ready with { State = SessionState.Unknown }, CodexTitle.Parse($"{name} | codex | Future state | {id}"));
+    Equal(ready with { Name = "Unnamed", State = SessionState.Running }, CodexTitle.Parse($"⠋ codex | Starting | {id}"));
+    foreach (string marker in new[] { "[ ! ]", "[ . ]" })
+        Equal(ready with { State = SessionState.NeedsInput },
+            CodexTitle.Parse($"{marker} Action Required | {name} | codex | {id}"));
+    Equal(null, CodexTitle.Parse($"Review | other | Ready | {id}"));
+    Equal(null, CodexTitle.Parse($"Review | codex | Ready | {Guid.Empty}"));
+    Equal(null, CodexTitle.Parse("Review | codex | Ready | broken"));
+    var tab = Sample(1, 1, 1) with { Title = CodexTitle.Parse($"Review | codex | Ready | {id}")! };
+    var index = new SessionIndex();
+    var first = index.Update([tab]).Single();
+    Equal(false, first.Unverified);
+    Equal(id, first.Target.SessionId);
+    var renamed = tab with { Title = CodexTitle.Parse($"⠧ New name | codex | Working | {id}")! };
+    Equal(first.Target, index.Update([renamed]).Single().Target);
 }
 
 static void DefaultTitles()

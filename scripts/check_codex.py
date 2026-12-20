@@ -4,6 +4,7 @@
 import contextlib
 import errno
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
@@ -54,7 +55,7 @@ def check_title(title, name, state, mode):
     )
 
 
-def probe(mode):
+def probe(mode, layout=None):
     with tempfile.TemporaryDirectory(prefix="multiplet-codex-") as directory:
         home = Path(directory)
         codex_home = home / "codex"
@@ -79,10 +80,10 @@ requires_openai_auth = false
 [projects."{project}"]
 trust_level = "trusted"
 '''
-        if mode == "id":
-            config += '''
+        if layout:
+            config += f'''
 [tui]
-terminal_title = ["app-name", "status", "activity", "session-id", "thread-name"]
+terminal_title = {json.dumps(layout)}
 '''
         (codex_home / "config.toml").write_text(config, encoding="utf-8")
         # No inherited Codex credentials, account, plugins or application config.
@@ -139,5 +140,6 @@ terminal_title = ["app-name", "status", "activity", "session-id", "thread-name"]
 if __name__ == "__main__":
     subprocess.run(["codex", "--version"], check=True, timeout=30)
     subprocess.run(["dotnet", "build", "tests", "-c", "Release"], cwd=ROOT, check=True, timeout=120)
-    probe("id")
+    probe("id", ["activity", "thread-name", "app-name", "status", "session-id"])
+    probe("id", ["app-name", "status", "activity", "session-id", "thread-name"])
     probe("caption")
