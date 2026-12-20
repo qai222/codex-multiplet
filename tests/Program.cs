@@ -3,12 +3,12 @@ using CodexMultiplet;
 if (args.Length > 0)
 {
     if (args.Length is not (4 or 5) || args[0] != "--check-title")
-        throw new ArgumentException("Expected --check-title title name state [id|caption]");
+        throw new ArgumentException("Expected --check-title title name state [id|caption|project]");
     var title = CodexTitle.Parse(args[1]) ?? throw new Exception("Unrecognized Codex title");
     Equal(args[2], title.Name);
     Equal(args[3], title.State.ToString());
     if (args.Length == 5)
-        Equal(args[4], title.HasSessionId ? "id" : "caption");
+        Equal(args[4], title.HasSessionId ? "id" : title.ProjectOnly ? "project" : "caption");
     return 0;
 }
 
@@ -32,6 +32,7 @@ var tests = new (string Name, Action Check)[]
     ("Idle process evidence is scoped and transient", ProcessEvidence),
     ("Unnamed tabs require a matching process", ProjectOnly),
     ("WSL requires isolated launches and foreground Codex", WslForeground),
+    ("WSL wrapper discovery and timeout recovery", DiscoveryTests.Run),
     ("Attention shortcuts", AttentionTests.Run),
     ("Stable updates, checksum and existing installations", UpdateTests.Run)
 };
@@ -133,16 +134,21 @@ static void DefaultWindows()
 
 static void IgnoreOtherTitles()
 {
-    Equal(null, CodexTitle.Parse("Ubuntu"));
-    Equal(null, CodexTitle.Parse("Shell maintenance"));
+    foreach (string shellTitle in new[] { "Ubuntu", "Shell maintenance", "⠸ demo", "[ ! ] Action Required | notes" })
+    {
+        var candidate = CodexTitle.Parse(shellTitle)!;
+        Equal(true, candidate.ProjectOnly);
+        var index = new SessionIndex();
+        Equal(0, index.Update([Sample(1, 1, 1) with { Title = candidate }]).Count);
+    }
     Equal(null, CodexTitle.Parse("user@host: ~/projects"));
-    Equal(null, CodexTitle.Parse("⠸ demo"));
     Equal(null, CodexTitle.Parse("editor | /home/user"));
-    Equal(null, CodexTitle.Parse("[ ! ] Action Required | notes"));
     Equal(null, CodexTitle.Parse($"notes | Ready | {Id(1)} | codex"));
     Equal(null, CodexTitle.Parse("codex | Ready | "));
     Equal(null, CodexTitle.Parse($"codex | Ready | {Guid.Empty}"));
     Equal(null, CodexTitle.Parse("codex | Ready | 11111111-2222-4333..."));
+    Equal(null, CodexTitle.Parse("codex | Working ⠋ broken | name"));
+    Equal(null, CodexTitle.Parse("codex | Starting ? broken"));
 }
 
 static void OnePerTab()
@@ -205,7 +211,7 @@ static void DuplicateTabs()
 
 static void ProcessEvidence()
 {
-    var idle = Sample(1, 1, 1) with { Title = CodexTitle.ParseTab("Review | project")!, TabId = "1" };
+    var idle = Sample(1, 1, 1) with { Title = CodexTitle.Parse("Review | project")!, TabId = "1" };
     var shell = idle with { Window = new(2, 100) };
     var index = new SessionIndex();
     var matches = new HashSet<(nint, CodexTitle)> { (1, idle.Title) };
@@ -215,7 +221,7 @@ static void ProcessEvidence()
     Equal(true, index.Update([idle]).Single().Unverified);
     var changed = new HashSet<(nint, CodexTitle)> { (1, idle.Title with { State = SessionState.Running }) };
     Equal(true, index.Update([idle], consoles: changed).Single().Unverified);
-    var other = idle with { Title = CodexTitle.ParseTab("Review | another")! };
+    var other = idle with { Title = CodexTitle.Parse("Review | another")! };
     Equal(true, index.Update([other], consoles: matches).Single().Unverified);
     var copy = idle with { TabIndex = 1, TabId = "2" };
     Equal(true, index.Update([idle, copy], consoles: matches).All(row => row.Unverified));
@@ -223,19 +229,46 @@ static void ProcessEvidence()
 
 static void ProjectOnly()
 {
-    var tab = Sample(1, 1, 1) with { Title = CodexTitle.ParseTab("sample")! };
+    var tab = Sample(1, 1, 1) with { Title = CodexTitle.Parse("sample")!, TabId = "1" };
+    var running = tab with { Title = CodexTitle.Parse("⠋ sample")! };
+    var prompt = tab with { Title = CodexTitle.Parse("[ ! ] Action Required | sample")! };
+    Equal(tab.Title with { State = SessionState.Running }, running.Title);
+    Equal(tab.Title with { State = SessionState.NeedsInput }, prompt.Title);
     var index = new SessionIndex();
     var matches = new HashSet<(nint, CodexTitle)> { (1, tab.Title) };
     Equal(0, index.Update([tab]).Count);
+    Equal(0, index.Update([running]).Count);
+    Equal(0, index.Update([prompt]).Count);
     var row = index.Update([tab], consoles: matches).Single();
     Equal(false, row.Unverified);
     Equal("sample", row.Name);
     Equal(1, row.Number);
-    Equal(tab.Title with { State = SessionState.Running }, CodexTitle.ParseTab("⠋ sample"));
-    Equal(tab.Title with { State = SessionState.NeedsInput }, CodexTitle.ParseTab("[ ! ] Action Required | sample"));
-    Equal(0, index.Update([tab, tab with { TabIndex = 2 }], consoles: matches).Count);
     Equal(0, index.Update([tab]).Count);
-    Equal(null, CodexTitle.ParseTab("user@host: ~/sample"));
+    Equal(row, index.Update([tab], consoles: matches).Single());
+    Equal(0, index.Update([tab]).Count);
+    Equal(0, index.Update([tab]).Count);
+    Equal(row with { State = SessionState.NeedsInput }, index.Update([prompt]).Single());
+    Equal(0, index.Update([tab]).Count);
+    Equal(row with { State = SessionState.Running }, index.Update([running]).Single());
+    Equal(0, index.Update([tab]).Count);
+    Equal(row, index.Update([tab], consoles: matches).Single());
+
+    Equal(0, index.Update([]).Count);
+    Equal(0, index.Update([prompt]).Count);
+    Equal(0, index.Update([tab]).Count);
+    var rediscovered = index.Update([tab], consoles: matches).Single();
+    Equal(2, rediscovered.Number);
+    Equal(0, index.Update([prompt with { TabId = "2" }]).Count);
+    Equal(0, index.Update([prompt]).Count);
+    var unique = index.Update([tab], consoles: matches).Single();
+    Equal(3, unique.Number);
+    Equal(0, index.Update([tab, tab with { TabIndex = 2, TabId = "2" }], consoles: matches).Count);
+    Equal(0, index.Update([prompt]).Count);
+    Equal(0, index.Update([tab]).Count);
+    Equal(4, index.Update([tab], consoles: matches).Single().Number);
+    Equal(0, index.Update([tab, tab with { TabIndex = 2 }], consoles: matches).Count);
+    Equal(0, index.Update([prompt]).Count);
+    Equal(null, CodexTitle.Parse("user@host: ~/sample"));
 }
 
 static void WslForeground()
@@ -316,20 +349,28 @@ static void UnicodeTitles()
 
 static void CodexPrefix()
 {
-    const string caption = "Codex | review | sample";
-    var active = CodexTitle.Parse($"⠹ {caption}")!;
-    Equal("Codex | review", active.Name);
-    Equal(false, active.HasSessionId);
-    Equal(SessionState.Running, active.State);
-    var idle = CodexTitle.Parse(caption)!;
-    Equal(active with { State = SessionState.Ready }, idle);
-    foreach (string marker in new[] { "[ ! ]", "[ . ]" })
-        Equal(active with { State = SessionState.NeedsInput }, CodexTitle.Parse($"{marker} Action Required | {caption}"));
-    var index = new SessionIndex();
-    var tab = Sample(1, 1, 1);
-    Equal(true, index.Update([tab with { Title = idle }]).Single().Unverified);
-    var first = index.Update([tab with { Title = active }]).Single();
-    Equal(first.Number, index.Update([tab with { Title = idle }]).Single().Number);
+    foreach (string name in new[] { "Codex | review", "Codex | Waiting for results" })
+    {
+        string caption = $"{name} | lab";
+        var active = CodexTitle.Parse($"⠹ {caption}")!;
+        Equal(name, active.Name);
+        Equal(false, active.HasSessionId);
+        Equal(SessionState.Running, active.State);
+        var idle = CodexTitle.Parse(caption)!;
+        Equal(active with { State = SessionState.Ready }, idle);
+        foreach (string marker in new[] { "[ ! ]", "[ . ]" })
+            Equal(active with { State = SessionState.NeedsInput }, CodexTitle.Parse($"{marker} Action Required | {caption}"));
+        var index = new SessionIndex();
+        var tab = Sample(1, 1, 1);
+        Equal(true, index.Update([tab with { Title = idle }]).Single().Unverified);
+        var first = index.Update([tab with { Title = active }]).Single();
+        Equal(first.Number, index.Update([tab with { Title = idle }]).Single().Number);
+        var prompt = CodexTitle.Parse($"[ ! ] Action Required | {caption}")!;
+        var waiting = index.Update([tab with { Title = prompt }]).Single();
+        Equal(first.Target, waiting.Target);
+        Equal(first.Number, waiting.Number);
+        Equal(SessionState.NeedsInput, waiting.State);
+    }
     Equal(null, CodexTitle.Parse($"[ ! ] Action Required | codex | {Guid.Empty} | name"));
 }
 

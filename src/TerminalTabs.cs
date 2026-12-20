@@ -24,21 +24,24 @@ internal sealed class TerminalTabs : IDisposable
     internal sealed record Tab(IAccessible Accessible, int ChildId, int Index,
         CodexTitle? Title, bool IsSelected, string? RuntimeId)
     {
-        public bool TrySelect(SessionTarget target, bool needsInput, CancellationToken token)
+        public bool TrySelect(SessionTarget target, Guid desktop, bool needsInput, CancellationToken token)
         {
+            // Accessibility calls can block. Recheck focus after reading the
+            // title and again if the provider requires the fallback action.
+            bool CanSelect() =>
+                !token.IsCancellationRequested && Equals(Accessible.get_accRole(ChildId), PageTab) &&
+                CodexTitle.Parse(Accessible.get_accName(ChildId) ?? "") is { } current &&
+                current.Id == target.SessionId && (!needsInput || current.State == SessionState.NeedsInput) &&
+                WindowsDesktop.GetCurrentDesktopId() == desktop && TerminalWindows.IsFocused(target.Window) &&
+                !token.IsCancellationRequested;
+
             try
             {
-                // An accessible child can disappear or change while the tree
-                // is being read. Confirm its identity immediately before action.
-                if (token.IsCancellationRequested || !Equals(Accessible.get_accRole(ChildId), PageTab) ||
-                    CodexTitle.ParseTab(Accessible.get_accName(ChildId) ?? "") is not { } current ||
-                    current.Id != target.SessionId || (needsInput && current.State != SessionState.NeedsInput) ||
-                    token.IsCancellationRequested)
-                    return false;
-
+                if (!CanSelect()) return false;
                 try { Accessible.accDoDefaultAction(ChildId); }
-                catch (COMException error) when (error.HResult == unchecked((int)0x80004001) && !token.IsCancellationRequested)
+                catch (COMException error) when (error.HResult == unchecked((int)0x80004001))
                 {
+                    if (!CanSelect()) return false;
                     Accessible.accSelect(2, ChildId); // SELFLAG_TAKESELECTION for providers without a default action
                 }
                 return true;
@@ -100,7 +103,7 @@ internal sealed class TerminalTabs : IDisposable
         {
             if (accessible.get_accName(id) is not string name || accessible.get_accState(id) is not int state)
                 throw new InvalidOperationException("The tab's accessibility properties are unavailable.");
-            var title = CodexTitle.ParseTab(name);
+            var title = CodexTitle.Parse(name);
             tabs.Add(new Tab(accessible, id, tabs.Count, title, (state & Selected) != 0,
                 title == null || id != ChildIdSelf ? null : RuntimeId(accessible)));
             return false;

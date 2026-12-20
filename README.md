@@ -23,9 +23,9 @@ Windows Terminal must allow application titles. Remove custom tab titles and set
 
 **No Codex setup is required.** For an idle `name | project` tab, Multiplet checks the console title and Terminal window of a local Codex process. In WSL it also checks that Codex is in the foreground on that terminal. A matching unnamed session appears under its project name.
 
-**Ready\*** means a tab looks idle but its identity is uncertain. Choose **Verified only** to hide those matches. The star clears when Multiplet finds a matching process, sees Codex activity or sees an action prompt. A bare project title stays hidden without a process match.
+**Ready\*** means a tab looks idle but its identity is uncertain. Choose **Verified only** to hide those matches. The star clears when Multiplet finds a matching process, sees Codex activity or sees an action prompt. A bare idle project title requires a current process match. If a process check temporarily fails, a previously matched tab can still show activity or an input prompt.
 
-WSL matching is best effort. Multiplet pairs a Windows WSL host with a Linux relay by their launch times, then checks the foreground process group. It skips close or conflicting launches. Identical titles in a single window, unsupported WSL layouts, remote shells and terminal multiplexers can also prevent a match.
+WSL matching is best effort. Multiplet pairs a Windows WSL host with a Linux relay by their launch times, then checks the foreground process group, including a direct Codex child of the Node.js launcher. It skips close or conflicting launches. Identical titles in a single window, unsupported WSL layouts, remote shells and terminal multiplexers can also prevent a match.
 
 ### Optional explicit session IDs
 

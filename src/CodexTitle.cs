@@ -13,11 +13,9 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
 
     public bool ProjectOnly => !HasSessionId && !Id.Contains(Separator, StringComparison.Ordinal);
 
-    // The tab strip may supply a bare project. SessionIndex requires fresh
-    // process evidence for this case, since any shell can have the same title.
-    public static CodexTitle? ParseTab(string title) => Parse(title, allowProject: true);
-
-    public static CodexTitle? Parse(string title, bool allowProject = false)
+    // SessionIndex decides whether a bare project caption has enough evidence
+    // to be displayed, since any shell can have the same title.
+    public static CodexTitle? Parse(string title)
     {
         // Codex optionally prepends a microphone indicator. Its approval title
         // replaces both the regular state and the spinner with a separate prefix.
@@ -27,7 +25,7 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
 
         string[] fields = title.Split(Separator);
         if (fields.Length < 2)
-            return allowProject ? ParseDefault(title, false, true) : null;
+            return ParseDefault(title, false);
 
         bool needsInput = fields[0] is "[ ! ] Action Required" or "[ . ] Action Required";
         // Name-first titles end in "codex | status | id". Action prompts
@@ -49,25 +47,28 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
         }
 
         if (!fields[start].Equals("codex", StringComparison.OrdinalIgnoreCase))
-            return ParseDefault(title, needsInput, allowProject);
+            return ParseDefault(title, needsInput);
 
         // Original app-first format. An active spinner uses spaces on both
         // sides, so the state, spinner and session ID become one field.
-        var state = needsInput ? SessionState.NeedsInput : ParseState(fields[1].Split(' ', 2)[0]);
+        string[] parts = fields[1].Split(' ');
         int nameStart = 3;
-        int lastSpace = fields[1].LastIndexOf(' ');
-        string? id = lastSpace >= 0 && !needsInput ? ParseId(fields[1][(lastSpace + 1)..]) : null;
+        string? id = parts.Length > 1 && !needsInput ? ParseId(parts[^1]) : null;
+        bool hasActivity = parts.Length == 3 && parts[1].Length == 1 &&
+            (parts[1][0] == '?' || Spinner.Contains(parts[1][0]));
+        string statusText = hasActivity || (id != null && parts.Length == 2) ? parts[0] : fields[1];
+        var state = needsInput ? SessionState.NeedsInput : ParseState(statusText);
         if (id is not null)
             nameStart = 2;
         else if (fields.Length < 3 || (id = ParseId(fields[2])) is null)
         {
             // "Codex | review" can itself be a thread name. Reserve known
             // status fields for the ID format so a broken ID stays rejected.
-            if (!needsInput && fields.Length >= 3 && state != SessionState.Unknown)
+            if (!needsInput && (hasActivity || fields.Length >= 3) && state != SessionState.Unknown)
                 return null;
             if (fields.Length >= 3 && Guid.TryParseExact(fields[2], "D", out _))
                 return null;
-            return ParseDefault(title, needsInput, allowProject);
+            return ParseDefault(title, needsInput);
         }
 
         string name = string.Join(Separator, fields.Skip(nameStart)).Trim();
@@ -84,7 +85,7 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
     private static bool HasSpinner(string text) =>
         text.Length >= 2 && Spinner.Contains(text[0]) && text[1] == ' ';
 
-    private static CodexTitle? ParseDefault(string title, bool needsInput, bool allowProject)
+    private static CodexTitle? ParseDefault(string title, bool needsInput)
     {
         // CLI 0.179 defaults to "[spinner] [thread name | ]project".
         if (needsInput)
@@ -92,7 +93,6 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
         bool running = HasSpinner(title);
         if (running) title = title[2..];
         int end = title.LastIndexOf(Separator, StringComparison.Ordinal);
-        if (end < 0 && !allowProject) return null;
         string directory = end < 0 ? title : title[(end + Separator.Length)..];
         string name = end < 0 ? directory : title[..end];
         if (!ValidProject(directory) || name.Length == 0 || name.Trim() != name ||

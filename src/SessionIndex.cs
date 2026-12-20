@@ -29,7 +29,7 @@ internal sealed class SessionIndex
             bool duplicate = group.Count() > 1;
             var first = group.First();
             bool confirmed = !duplicate && consoles?.Contains((first.Window.Handle, first.Title)) == true;
-            if (first.Title.ProjectOnly && !confirmed)
+            if (first.Title.ProjectOnly && duplicate)
                 continue;
             bool ambiguous = duplicate && (group.Any(s => s.TabId == null) ||
                 group.DistinctBy(s => s.TabId).Count() != group.Count());
@@ -37,6 +37,19 @@ internal sealed class SessionIndex
             {
                 var key = (tab.Target, ambiguous ? tab.TabIndex : 0);
                 previous.TryGetValue(key, out var old);
+                if (tab.Title.ProjectOnly && !confirmed)
+                {
+                    // An unambiguous observed tab can outlast a process probe.
+                    // Hide its idle caption until the process is confirmed again,
+                    // but retain its number for subsequent activity or prompts.
+                    if (old is null)
+                        continue;
+                    if (tab.Title.State == SessionState.Ready)
+                    {
+                        next[key] = old;
+                        continue;
+                    }
+                }
                 int number = old?.Number ?? 0;
                 if (old?.DesktopId != tab.DesktopId)
                 {

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -21,8 +22,21 @@ internal sealed record ReleaseUpdate(string Repository, string Tag, string Diges
             .FirstOrDefault(a => a.Key == "UpdateRepository")?.Value;
         if (string.IsNullOrEmpty(repo)) return null;
 
-        string json = await Client.GetStringAsync($"https://api.github.com/repos/{repo}/releases/latest");
-        return Parse(repo, assembly.GetName().Version!, json);
+        return await CheckAsync(Client, repo, assembly.GetName().Version!);
+    }
+
+    internal static async Task<ReleaseUpdate?> CheckAsync(HttpClient client, string repository, Version current)
+    {
+        try
+        {
+            string json = await client.GetStringAsync($"https://api.github.com/repos/{repository}/releases/latest");
+            return Parse(repository, current, json);
+        }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.NotFound)
+        {
+            // GitHub returns 404 when there is no latest release.
+            return null;
+        }
     }
 
     internal static ReleaseUpdate? Parse(string repository, Version current, string json)

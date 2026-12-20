@@ -10,9 +10,10 @@ namespace CodexMultiplet;
 // SessionIndex's history of observed Codex activity.
 internal sealed class IdleDiscovery
 {
-    private Task? pending;
+    private Task? pending, pendingWsl;
     private DateTime[] hosts = [];
     private Dictionary<DateTime, string> relays = [];
+    private long nextDiscovery;
 
     public async Task<HashSet<(nint Window, CodexTitle Title)>> FindAsync(List<TerminalSnapshot> tabs)
     {
@@ -20,14 +21,17 @@ internal sealed class IdleDiscovery
             !tabs.Any(t => t.Title.ProjectOnly || !t.Title.HasSessionId && t.Title.State == SessionState.Ready))
             return [];
 
-        // An unresponsive WSL file share must not block title tracking or navigation.
-        var probe = Task.Run(ReadConsoles);
+        // Leave the last 200 ms for console reads and returning native matches.
+        long wslDeadline = Environment.TickCount64 + 600;
+        var probe = Task.Run(() => ReadConsolesAsync(wslDeadline));
         pending = probe;
         try { return await probe.WaitAsync(TimeSpan.FromMilliseconds(800)); }
-        catch (Exception e) when (e is TimeoutException || Unavailable(e)) { return []; }
+        catch (Exception e) when (Unavailable(e)) { return []; }
     }
 
-    private HashSet<(nint, CodexTitle)> ReadConsoles()
+    // Enumerate once. Only this task attaches to consoles, since the Windows
+    // console association belongs to the entire process.
+    private async Task<HashSet<(nint, CodexTitle)>> ReadConsolesAsync(long wslDeadline)
     {
         var matches = new HashSet<(nint, CodexTitle)>();
         var clients = new Dictionary<DateTime, int>();
@@ -47,19 +51,31 @@ internal sealed class IdleDiscovery
             catch (Exception e) when (Unavailable(e)) { }
         }
 
-        // Every new WSL relay creates a new host. Resolve the Linux paths
-        // only when that set changes, then recheck the foreground group live.
-        var times = clients.Keys.Order().ToArray();
-        if (!hosts.SequenceEqual(times))
+        long remaining = wslDeadline - Environment.TickCount64;
+        if (clients.Count > 0 && remaining > 0)
         {
-            try
-            {
-                relays = WslRelay.Discover(times);
-                hosts = times;
-            }
-            catch (Exception e) when (Unavailable(e)) { return matches; }
+            var pids = await WslClientsAsync(() => ForegroundClients(clients), TimeSpan.FromMilliseconds(remaining));
+            foreach (int pid in pids) ReadConsole(pid, matches);
         }
-        foreach (var (started, relay) in relays)
+        return matches;
+    }
+
+    // A slow WSL share must not suppress native results or pile up tasks.
+    // A late result is discarded, even if it completes before the next scan.
+    internal async Task<int[]> WslClientsAsync(Func<int[]> read, TimeSpan timeout)
+    {
+        if (pendingWsl is { IsCompleted: false }) return [];
+        var probe = Task.Run(read);
+        pendingWsl = probe;
+        try { return await probe.WaitAsync(timeout); }
+        catch (Exception e) when (Unavailable(e)) { return []; }
+    }
+
+    private int[] ForegroundClients(Dictionary<DateTime, int> clients)
+    {
+        var pids = new List<int>();
+        var times = clients.Keys.Order().ToArray();
+        foreach (var (started, relay) in ResolveRelays(times, Environment.TickCount64, WslRelay.Discover))
         {
             try
             {
@@ -67,21 +83,34 @@ internal sealed class IdleDiscovery
                 using var client = Process.GetProcessById(clients[started]);
                 if (client.ProcessName.Equals("wsl", StringComparison.OrdinalIgnoreCase) &&
                     client.StartTime.ToUniversalTime() <= started && WslRelay.CodexInForeground(relay))
-                    ReadConsole(client.Id, matches);
+                    pids.Add(client.Id);
             }
             catch (Exception e) when (Unavailable(e)) { }
         }
-        return matches;
+        return pids.ToArray();
+    }
+
+    internal Dictionary<DateTime, string> ResolveRelays(DateTime[] times, long now,
+        Func<DateTime[], Dictionary<DateTime, string>> discover)
+    {
+        // Resolve changed hosts immediately, and retry periodically since a running
+        // distro or its interop sockets can be temporarily inaccessible.
+        if (hosts.SequenceEqual(times) && now < nextDiscovery) return relays;
+        hosts = times;
+        nextDiscovery = now + 30_000;
+        try { relays = discover(times); }
+        catch (Exception e) when (Unavailable(e)) { relays = []; }
+        return relays;
     }
 
     private static bool Unavailable(Exception e) => e is IOException or UnauthorizedAccessException
-        or InvalidOperationException or ArgumentException or Win32Exception or NotSupportedException;
+        or InvalidOperationException or ArgumentException or Win32Exception or NotSupportedException or TimeoutException;
 
     private static void ReadConsole(int pid, HashSet<(nint, CodexTitle)> matches)
     {
-        if (!AttachConsole(pid)) return;
         var text = new StringBuilder(1024);
         nint owner;
+        if (!AttachConsole(pid)) return;
         try
         {
             owner = GetWindow(GetConsoleWindow(), 4); // GW_OWNER is the Terminal window
@@ -89,7 +118,7 @@ internal sealed class IdleDiscovery
         }
         finally { FreeConsole(); }
 
-        if (CodexTitle.ParseTab(text.ToString()) is { HasSessionId: false } title)
+        if (CodexTitle.Parse(text.ToString()) is { HasSessionId: false } title)
             matches.Add((owner, title));
     }
 

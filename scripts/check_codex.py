@@ -115,6 +115,8 @@ terminal_title = {json.dumps(layout)}
                     check_title(starting, "Unnamed", "Running", mode)
                 else:
                     print("No transient Starting title observed.", flush=True)
+            else:
+                check_title(titles[-1], project.name, "Ready", "project")
 
             # /rename is a local operation and never submits a model prompt.
             os.write(terminal, f"/rename {NAME}".encode())

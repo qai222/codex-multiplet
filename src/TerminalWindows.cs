@@ -62,7 +62,7 @@ internal sealed class TerminalWindows(WindowsDesktop desktops)
                 return false;
             if (IsSelected(tabs, tab))
                 return true;
-            if (!tab.TrySelect(target, needsInput, token))
+            if (!tab.TrySelect(target, desktop, needsInput, token))
                 return false;
         }
 

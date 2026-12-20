@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../src/CodexTitle.cs" Link="CodexTitle.cs" />
     <Compile Include="../src/WslRelay.cs" Link="WslRelay.cs" />
+    <Compile Include="../src/IdleDiscovery.cs" Link="IdleDiscovery.cs" />
     <Compile Include="../src/SessionIndex.cs" Link="SessionIndex.cs" />
     <Compile Include="../src/AttentionCycle.cs" Link="AttentionCycle.cs" />
     <Compile Include="../src/ReleaseUpdate.cs" Link="ReleaseUpdate.cs" />

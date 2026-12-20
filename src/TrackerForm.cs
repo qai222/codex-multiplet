@@ -79,7 +79,7 @@ internal sealed class TrackerForm : Form
         topmost.CheckedChanged += (_, _) => TopMost = topmost.Checked;
         timer.Tick += async (_, _) =>
         {
-            if (DateTime.UtcNow >= nextUpdateCheck && !update.Visible)
+            if (DateTime.UtcNow >= nextUpdateCheck && update.Enabled)
             {
                 nextUpdateCheck = DateTime.UtcNow.AddDays(1);
                 _ = CheckUpdatesAsync();
@@ -134,10 +134,16 @@ internal sealed class TrackerForm : Form
         try
         {
             var release = await ReleaseUpdate.CheckAsync();
-            if (release == null || IsDisposed) return;
+            if (IsDisposed) return;
+            if (!update.Enabled)
+            {
+                // The user started installing the previous offer while the check was pending.
+                nextUpdateCheck = DateTime.UtcNow;
+                return;
+            }
             update.Tag = release;
-            update.Text = $"Install {release.Tag}";
-            update.Visible = true;
+            update.Text = release == null ? "" : $"Install {release.Tag}";
+            update.Visible = release != null;
         }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException or
             System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
@@ -148,7 +154,7 @@ internal sealed class TrackerForm : Form
 
     private async Task InstallUpdateAsync()
     {
-        if (update.Tag is not ReleaseUpdate release) return;
+        if (!update.Enabled || update.Tag is not ReleaseUpdate release) return;
         update.Enabled = false;
         try
         {
@@ -264,13 +270,21 @@ internal sealed class TrackerForm : Form
         if (navigationInProgress || IsDisposed)
             return;
         bool shortcut = row is null;
-        Task<bool>? pending = shortcut ? RefreshAsync() : scanning;
+        Task<bool>? pending = desktopOnly ? scanning : RefreshAsync();
         navigationInProgress = true;
         refresh.Enabled = verifiedOnly.Enabled = false;
         try
         {
             if ((pending != null && !await pending) || IsDisposed)
                 return;
+            // A shell can keep the project caption after Codex exits. Only
+            // follow a click if the latest scan still includes that target.
+            if (row != null && !displayed.Any(r => r.Session.Target == row.Target &&
+                (desktopOnly ? r.Session.DesktopId == row.DesktopId : !r.Session.Ambiguous)))
+            {
+                status.Text = "The tab changed or is no longer unique. Try Refresh.";
+                return;
+            }
             row ??= attention.Next(displayed.Select(r => r.Session).ToArray(), backwards);
             if (row is null)
             {
