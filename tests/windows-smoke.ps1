@@ -70,7 +70,7 @@ try {
     $rows = @(Get-GridRows)
     $waiting = $rows | Where-Object Name -eq "$token-B"
     $idle = $rows | Where-Object Name -eq "$token-Idle"
-    if ($waiting.State -ne "Needs input" -or $idle.State -ne "Unverified") {
+    if ($waiting.State -ne "Needs input" -or $idle.State -ne "Ready*") {
         throw "Unexpected attention or idle status."
     }
     $filter = $form.FindFirst([System.Windows.Automation.TreeScope]::Descendants,

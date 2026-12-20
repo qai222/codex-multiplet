@@ -28,7 +28,7 @@ For reliable recognition of idle, unnamed and renamed sessions, add this key to 
 terminal_title = ["app-name", "status", "activity", "session-id", "thread-name"]
 ```
 
-Default titles also work. Multiplet lists a plain `name | project` as **Unverified** until it sees activity or an action prompt on that tab. Other terminal programs can use this pattern. Choose **Verified only** to hide those candidates. A session displaying only a directory needs a thread name (use `/rename`) or the ID format above.
+Default titles also work. **Ready\*** means the tab looks idle, but other programs can use the same `name | project` title. The star disappears once Multiplet sees Codex activity or an action prompt on that tab. Restarting Multiplet clears that history. Choose **Verified only** to hide these matches. A session displaying only a directory needs a thread name (use `/rename`) or the ID format above.
 
 * **Running** includes thinking and waiting for commands. **Needs input** follows the CLI action prompt. **Ready** indicates idle. **Unknown** indicates a recognized ID with an unfamiliar state.
 * The CLI may shorten names, directories or IDs. For identical titles or IDs in one window, **(tab 3)** means the third Terminal tab, counting ordinary tabs too. Multiplet uses the Windows accessibility runtime ID for each jump. It skips ambiguous matches when Windows cannot distinguish the tabs.

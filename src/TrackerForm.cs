@@ -209,8 +209,10 @@ internal sealed class TrackerForm : Form
                 notices.Add($"Couldn’t read {unavailable.Count} Terminal window(s). Try Refresh.");
             if (rows.Any(r => r.Session.Ambiguous))
                 notices.Add("Duplicate sessions or titles. Move matching tabs into separate windows.");
+            if (rows.Any(r => r.Session.Unverified && !r.Session.Ambiguous))
+                notices.Add("* The tab looks idle. Multiplet hasn’t seen Codex activity on it yet.");
             if (sessions.Count > rows.Length)
-                notices.Add($"{sessions.Count - rows.Length} unverified title(s) hidden.");
+                notices.Add($"{sessions.Count - rows.Length} hidden by “Verified only”.");
             else if (rows.Length == 0)
                 notices.Add("No matching tabs. Check the Codex title settings in the README.");
             status.Text = string.Join(Environment.NewLine, notices.Where(x => x != null));
@@ -235,8 +237,7 @@ internal sealed class TrackerForm : Form
         foreach (DisplayRow display in rows)
         {
             SessionRow session = display.Session;
-            int rowIndex = grid.Rows.Add(display.DesktopName, session.Number.ToString(), session.Name,
-                session.Ambiguous ? "Ambiguous" : session.Unverified ? "Unverified" : StateLabel(session.State));
+            int rowIndex = grid.Rows.Add(display.DesktopName, session.Number.ToString(), session.Name, StateLabel(session));
             DataGridViewRow viewRow = grid.Rows[rowIndex];
             viewRow.Tag = session;
             viewRow.Cells[0].ToolTipText = $"Switch to {display.DesktopName}";
@@ -343,8 +344,10 @@ internal sealed class TrackerForm : Form
         TrackVisitedState = false
     };
 
-    private static string StateLabel(SessionState state) => state switch
+    private static string StateLabel(SessionRow session) => session.State switch
     {
+        _ when session.Ambiguous => "Ambiguous",
+        SessionState.Ready when session.Unverified => "Ready*",
         SessionState.Ready => "Ready",
         SessionState.Running => "Running",
         SessionState.NeedsInput => "Needs input",
