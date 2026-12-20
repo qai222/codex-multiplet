@@ -31,7 +31,7 @@ internal sealed class TerminalTabs : IDisposable
                 // An accessible child can disappear or change while the tree
                 // is being read. Confirm its identity immediately before action.
                 if (token.IsCancellationRequested || !Equals(Accessible.get_accRole(ChildId), PageTab) ||
-                    CodexTitle.Parse(Accessible.get_accName(ChildId) ?? "") is not { } current ||
+                    CodexTitle.ParseTab(Accessible.get_accName(ChildId) ?? "") is not { } current ||
                     current.Id != target.SessionId || (needsInput && current.State != SessionState.NeedsInput) ||
                     token.IsCancellationRequested)
                     return false;
@@ -100,7 +100,7 @@ internal sealed class TerminalTabs : IDisposable
         {
             if (accessible.get_accName(id) is not string name || accessible.get_accState(id) is not int state)
                 throw new InvalidOperationException("The tab's accessibility properties are unavailable.");
-            var title = CodexTitle.Parse(name);
+            var title = CodexTitle.ParseTab(name);
             tabs.Add(new Tab(accessible, id, tabs.Count, title, (state & Selected) != 0,
                 title == null || id != ChildIdSelf ? null : RuntimeId(accessible)));
             return false;

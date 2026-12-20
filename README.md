@@ -21,7 +21,15 @@ Use the Windows x64 ZIP from Releases. Compare its SHA-256 with the accompanying
 
 Windows Terminal must allow application titles. Remove custom tab titles and set `suppressApplicationTitle` to `false` in the Terminal profile. Each tab exposes one title. Separate panes in a split tab cannot be tracked individually.
 
-To see **Ready** immediately, even after restarting Multiplet, have Codex include its state and session ID in the tab title. This layout keeps the session name first. Set `terminal_title` under the existing `[tui]` section in `~/.codex/config.toml` where Codex runs (inside WSL for a WSL tab). Create the section only if missing.
+**No Codex setup is required.** For an idle `name | project` tab, Multiplet checks the console title and Terminal window of a local Codex process. In WSL it also checks that Codex is in the foreground on that terminal. A matching unnamed session appears under its project name.
+
+**Ready\*** means a tab looks idle but its identity is uncertain. Choose **Verified only** to hide those matches. The star clears when Multiplet finds a matching process, sees Codex activity or sees an action prompt. A bare project title stays hidden without a process match.
+
+WSL matching is best effort. Multiplet pairs a Windows WSL host with a Linux relay by their launch times, then checks the foreground process group. It skips close or conflicting launches. Identical titles in a single window, unsupported WSL layouts, remote shells and terminal multiplexers can also prevent a match.
+
+### Optional explicit session IDs
+
+For tabs that are hard to distinguish, Codex can include its state and session ID directly in the title. This layout keeps the session name first. Set `terminal_title` under the existing `[tui]` section in `~/.codex/config.toml` where Codex runs (inside WSL for a WSL tab). Create the section only if missing.
 
 ```toml
 [tui]
@@ -30,7 +38,7 @@ terminal_title = ["activity", "thread-name", "app-name", "status", "session-id"]
 
 The setting applies when you start Codex or resume a thread in a new CLI process. Open tabs can keep their previous format. The older `["app-name", "status", "activity", "session-id", "thread-name"]` order still works.
 
-Default titles also work. **Ready\*** means the tab looks idle, but other programs can use the same `name | project` title. The star disappears once Multiplet sees Codex activity or an action prompt on that tab. Restarting Multiplet clears that history. Choose **Verified only** to hide these matches. A session displaying only a directory needs a thread name (use `/rename`) or the ID format above.
+### Reading the table
 
 * **Running** includes thinking and waiting for commands. **Needs input** follows the CLI action prompt. **Ready** indicates idle. **Unknown** indicates a recognized ID with an unfamiliar state.
 * The CLI may shorten names, directories or IDs. For identical titles or IDs in one window, **(tab 3)** means the third Terminal tab, counting ordinary tabs too. Multiplet uses the Windows accessibility runtime ID for each jump. It skips ambiguous matches when Windows cannot distinguish the tabs.
@@ -39,7 +47,7 @@ Default titles also work. **Ready\*** means the tab looks idle, but other progra
 
 ## Privacy
 
-Discovery reads Windows Terminal tab titles and window and desktop metadata locally. Multiplet does not inspect conversation transcripts, send keystrokes to terminals, install Codex hooks or change your Codex configuration. Tagged builds contact GitHub for updates without sending tab or desktop information. Titles and desktop names may contain private information. Check them before sharing screenshots.
+Discovery reads tab and console titles, window and desktop metadata and process information locally. Multiplet briefly attaches to matching consoles to read their title and owner. For WSL it lists running distributions and reads relay timestamps and process metadata under `/run/WSL` and `/proc` through the local WSL file share. Multiplet does not inspect conversation transcripts, send keystrokes to terminals, install Codex hooks or change your Codex configuration. Tagged builds contact GitHub for updates without sending tab or desktop information. Titles and desktop names may contain private information. Check them before sharing screenshots.
 
 ## Development
 
@@ -50,7 +58,7 @@ dotnet run --project tests/CodexMultiplet.Tests.csproj
 ./publish.sh
 ```
 
-The test executable exercises title formats, recognition, tab identity, moves, numbering and attention cycling. Windows accessibility, focus and desktop switching require an interactive Windows 11 machine. Test two named tabs and an ordinary shell in a single window, another window on a different desktop, a minimized window, identical captions, reordering, tab moves, and both global shortcuts. Confirm the exact selected tab and foreground window after each jump.
+The test executable exercises title formats, recognition, tab identity, moves, numbering and attention cycling. Windows accessibility, process discovery, focus and desktop switching require an interactive Windows 11 machine. For a cold-start check, leave a default-title WSL Codex session idle and open a regular shell with the same caption in a separate window. Start Multiplet. Expect **Ready** for Codex and **Ready\*** for the shell. Check that an unnamed Codex tab disappears when the foreground process exits even if Terminal retains the project title. Test two named tabs and an ordinary shell in a single window, another window on a different desktop, a minimized window, identical captions, reordering, tab moves, and both global shortcuts. Confirm the exact selected tab and foreground window after each jump.
 
 The release build downloads the pinned [VirtualDesktopAccessor](https://github.com/Ciantic/VirtualDesktopAccessor) binary and its license. The helper uses Windows desktop interfaces that may change. See [LICENSE](LICENSE) for Multiplet's MIT license. Codex Multiplet is an independent project and is unaffiliated with OpenAI.
 

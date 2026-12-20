@@ -18,7 +18,8 @@ internal sealed class SessionIndex
     private Dictionary<(SessionTarget, int), SessionRow> previous = [];
 
     public IReadOnlyList<SessionRow> Update(IEnumerable<TerminalSnapshot> observations,
-        IReadOnlySet<TerminalWindow>? unavailable = null)
+        IReadOnlySet<TerminalWindow>? unavailable = null,
+        IReadOnlySet<(nint Window, CodexTitle Title)>? consoles = null)
     {
         var next = new Dictionary<(SessionTarget, int), SessionRow>();
         var rows = new List<SessionRow>();
@@ -26,6 +27,10 @@ internal sealed class SessionIndex
         {
             // Use the ordinal only to label duplicate captions, never to select a tab.
             bool duplicate = group.Count() > 1;
+            var first = group.First();
+            bool confirmed = !duplicate && consoles?.Contains((first.Window.Handle, first.Title)) == true;
+            if (first.Title.ProjectOnly && !confirmed)
+                continue;
             bool ambiguous = duplicate && (group.Any(s => s.TabId == null) ||
                 group.DistinctBy(s => s.TabId).Count() != group.Count());
             foreach (var tab in group)
@@ -43,7 +48,9 @@ internal sealed class SessionIndex
                     (ambiguous || old is not { Unverified: false, Ambiguous: false });
                 string name = duplicate ? $"{title.Name} (tab {tab.TabIndex + 1})" : title.Name;
                 var row = new SessionRow(tab.Target, tab.DesktopId, number, name, title.State, ambiguous, unverified);
-                rows.Add(row);
+                // The process can exit without restoring the title. Keep only
+                // observed activity in history, and verify the process again next scan.
+                rows.Add(confirmed && unverified ? row with { Unverified = false } : row);
                 next[key] = row;
             }
         }

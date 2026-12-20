@@ -29,6 +29,9 @@ var tests = new (string Name, Action Check)[]
     ("Interrupted scan and recovery", Recovery),
     ("Default title Unicode and delimiters", UnicodeTitles),
     ("Thread names with Codex prefix", CodexPrefix),
+    ("Idle process evidence is scoped and transient", ProcessEvidence),
+    ("Unnamed tabs require a matching process", ProjectOnly),
+    ("WSL requires isolated launches and foreground Codex", WslForeground),
     ("Attention shortcuts", AttentionTests.Run),
     ("Stable updates, checksum and existing installations", UpdateTests.Run)
 };
@@ -198,6 +201,60 @@ static void DuplicateTabs()
     Equal(true, rows.All(row => row.Ambiguous));
     Equal(false, rows[0].Number == rows[1].Number);
     Equal(false, index.Update([b]).Single().Ambiguous);
+}
+
+static void ProcessEvidence()
+{
+    var idle = Sample(1, 1, 1) with { Title = CodexTitle.ParseTab("Review | project")!, TabId = "1" };
+    var shell = idle with { Window = new(2, 100) };
+    var index = new SessionIndex();
+    var matches = new HashSet<(nint, CodexTitle)> { (1, idle.Title) };
+    var first = index.Update([idle, shell], consoles: matches);
+    Equal(false, first[0].Unverified);
+    Equal(true, first[1].Unverified);
+    Equal(true, index.Update([idle]).Single().Unverified);
+    var changed = new HashSet<(nint, CodexTitle)> { (1, idle.Title with { State = SessionState.Running }) };
+    Equal(true, index.Update([idle], consoles: changed).Single().Unverified);
+    var other = idle with { Title = CodexTitle.ParseTab("Review | another")! };
+    Equal(true, index.Update([other], consoles: matches).Single().Unverified);
+    var copy = idle with { TabIndex = 1, TabId = "2" };
+    Equal(true, index.Update([idle, copy], consoles: matches).All(row => row.Unverified));
+}
+
+static void ProjectOnly()
+{
+    var tab = Sample(1, 1, 1) with { Title = CodexTitle.ParseTab("sample")! };
+    var index = new SessionIndex();
+    var matches = new HashSet<(nint, CodexTitle)> { (1, tab.Title) };
+    Equal(0, index.Update([tab]).Count);
+    var row = index.Update([tab], consoles: matches).Single();
+    Equal(false, row.Unverified);
+    Equal("sample", row.Name);
+    Equal(1, row.Number);
+    Equal(tab.Title with { State = SessionState.Running }, CodexTitle.ParseTab("⠋ sample"));
+    Equal(tab.Title with { State = SessionState.NeedsInput }, CodexTitle.ParseTab("[ ! ] Action Required | sample"));
+    Equal(0, index.Update([tab, tab with { TabIndex = 2 }], consoles: matches).Count);
+    Equal(0, index.Update([tab]).Count);
+    Equal(null, CodexTitle.ParseTab("user@host: ~/sample"));
+}
+
+static void WslForeground()
+{
+    var host = new DateTime(2026, 1, 1);
+    var socket = (host.AddMilliseconds(-4), "socket");
+    Equal("socket", WslRelay.Match([host], [socket])[host]);
+    Equal(0, WslRelay.Match([host], [(host.AddMilliseconds(-80), "old")]).Count);
+    Equal(0, WslRelay.Match([host, host.AddMilliseconds(60)], [socket]).Count);
+    Equal(0, WslRelay.Match([host], [socket, (host.AddMilliseconds(60), "second")]).Count);
+
+    const string shell = "92 (my shell) S 91 92 92 34821 101";
+    const string live = "101 (codex) S 92 101 92 34821 101";
+    Equal(true, WslRelay.Foreground(shell, "91", pid => pid == 101 ? live : ""));
+    Equal(false, WslRelay.Foreground(shell, "90", _ => live));
+    foreach (var invalid in new[] { "", "101 (codex)", live.Replace("codex", "bash"),
+        live.Replace("34821", "34822"), live.Replace(" S ", " T "), live + "0" })
+        Equal(false, WslRelay.Foreground(shell, "91", _ => invalid));
+    Equal(false, WslRelay.Foreground(shell.Replace("34821", "0"), "91", _ => live));
 }
 
 static void CaptionEvidence()

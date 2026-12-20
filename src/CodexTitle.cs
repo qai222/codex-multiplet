@@ -11,7 +11,13 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
     private const string CaptionPrefix = "caption:";
     public bool HasSessionId => !Id.StartsWith(CaptionPrefix, StringComparison.Ordinal);
 
-    public static CodexTitle? Parse(string title)
+    public bool ProjectOnly => !HasSessionId && !Id.Contains(Separator, StringComparison.Ordinal);
+
+    // The tab strip may supply a bare project. SessionIndex requires fresh
+    // process evidence for this case, since any shell can have the same title.
+    public static CodexTitle? ParseTab(string title) => Parse(title, allowProject: true);
+
+    public static CodexTitle? Parse(string title, bool allowProject = false)
     {
         // Codex optionally prepends a microphone indicator. Its approval title
         // replaces both the regular state and the spinner with a separate prefix.
@@ -21,7 +27,7 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
 
         string[] fields = title.Split(Separator);
         if (fields.Length < 2)
-            return null;
+            return allowProject ? ParseDefault(title, false, true) : null;
 
         bool needsInput = fields[0] is "[ ! ] Action Required" or "[ . ] Action Required";
         // Name-first titles end in "codex | status | id". Action prompts
@@ -43,7 +49,7 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
         }
 
         if (!fields[start].Equals("codex", StringComparison.OrdinalIgnoreCase))
-            return ParseDefault(title, needsInput);
+            return ParseDefault(title, needsInput, allowProject);
 
         // Original app-first format. An active spinner uses spaces on both
         // sides, so the state, spinner and session ID become one field.
@@ -61,7 +67,7 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
                 return null;
             if (fields.Length >= 3 && Guid.TryParseExact(fields[2], "D", out _))
                 return null;
-            return ParseDefault(title, needsInput);
+            return ParseDefault(title, needsInput, allowProject);
         }
 
         string name = string.Join(Separator, fields.Skip(nameStart)).Trim();
@@ -78,32 +84,29 @@ internal sealed record CodexTitle(string Id, string Name, SessionState State)
     private static bool HasSpinner(string text) =>
         text.Length >= 2 && Spinner.Contains(text[0]) && text[1] == ' ';
 
-    private static CodexTitle? ParseDefault(string title, bool needsInput)
+    private static CodexTitle? ParseDefault(string title, bool needsInput, bool allowProject)
     {
-        // CLI 0.179 defaults to "[spinner] thread name | project". A bare
-        // project is indistinguishable from a shell. Preserve pipes in names.
+        // CLI 0.179 defaults to "[spinner] [thread name | ]project".
         if (needsInput)
             title = title[(title.IndexOf(Separator, StringComparison.Ordinal) + Separator.Length)..];
+        bool running = HasSpinner(title);
+        if (running) title = title[2..];
         int end = title.LastIndexOf(Separator, StringComparison.Ordinal);
-        if (end < 1)
-            return null;
-
-        string name = title[..end];
-        string directory = title[(end + Separator.Length)..];
-        bool running = HasSpinner(name);
-        if (running)
-            name = name[2..];
-
-        // Codex truncates by grapheme cluster, not by UTF-16 code unit.
-        if (name.Length == 0 || name.Trim() != name || new StringInfo(name).LengthInTextElements > 48 ||
-            directory.Length == 0 || directory.Trim() != directory || new StringInfo(directory).LengthInTextElements > 24 ||
-            directory.IndexOfAny(['/', '\\', ':', '|']) >= 0)
+        if (end < 0 && !allowProject) return null;
+        string directory = end < 0 ? title : title[(end + Separator.Length)..];
+        string name = end < 0 ? directory : title[..end];
+        if (!ValidProject(directory) || name.Length == 0 || name.Trim() != name ||
+            new StringInfo(name).LengthInTextElements > 48)
             return null;
 
         // Keep the directory in the click guard, but ignore spinner and state changes.
         var state = needsInput ? SessionState.NeedsInput : running ? SessionState.Running : SessionState.Ready;
-        return new CodexTitle(CaptionPrefix + name + Separator + directory, name, state);
+        return new CodexTitle(CaptionPrefix + title, name, state);
     }
+
+    private static bool ValidProject(string directory) =>
+        directory.Length != 0 && directory.Trim() == directory && new StringInfo(directory).LengthInTextElements <= 24 &&
+        directory.IndexOfAny(['/', '\\', ':', '|']) < 0;
 
     private static string? ParseId(string value)
     {

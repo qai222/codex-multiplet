@@ -8,6 +8,7 @@ internal sealed class TrackerForm : Form
     private AttentionHotKeys? hotKeys;
     private readonly CheckBox verifiedOnly = new() { Text = "Verified only", AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly SessionIndex index = new();
+    private readonly IdleDiscovery discovery = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 2000 };
     private readonly Label status = new() { AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 7, 0, 0) };
     private readonly Button update = new() { Visible = false, AutoSize = true };
@@ -195,7 +196,9 @@ internal sealed class TrackerForm : Form
             if (IsDisposed)
                 return false;
             var byId = desktops.ReadDesktops().ToDictionary(desktop => desktop.Id);
-            var sessions = index.Update(snapshots, unavailable);
+            var consoles = await discovery.FindAsync(snapshots);
+            if (IsDisposed) return false;
+            var sessions = index.Update(snapshots, unavailable, consoles);
             DisplayRow[] rows = sessions.Where(s => !verifiedOnly.Checked || !s.Unverified)
                 .OrderBy(row => byId.GetValueOrDefault(row.DesktopId)?.Index ?? int.MaxValue)
                 .ThenBy(row => row.Number)
@@ -210,7 +213,7 @@ internal sealed class TrackerForm : Form
             if (rows.Any(r => r.Session.Ambiguous))
                 notices.Add("Duplicate sessions or titles. Move matching tabs into separate windows.");
             if (rows.Any(r => r.Session.Unverified && !r.Session.Ambiguous))
-                notices.Add("* The tab looks idle. Multiplet hasn’t seen Codex activity on it yet.");
+                notices.Add("* The tab looks idle, but Multiplet couldn’t confirm it’s running Codex.");
             if (sessions.Count > rows.Length)
                 notices.Add($"{sessions.Count - rows.Length} hidden by “Verified only”.");
             else if (rows.Length == 0)
