@@ -2,6 +2,7 @@
 set -euo pipefail
 
 tracker_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+cd -- "$tracker_root"
 tracker_output=${1:-"$tracker_root/dist/win-x64"}
 tracker_dotnet=${DOTNET:-dotnet}
 tracker_helper_tag=2024-12-16-windows11

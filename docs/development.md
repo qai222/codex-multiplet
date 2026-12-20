@@ -1,6 +1,6 @@
 # Developing Codex Multiplet
 
-Use the .NET 10 SDK on Linux or WSL. Run these commands from the repository root.
+Use the exact .NET SDK listed in `global.json` in the repository root on Linux or WSL. Both GitHub workflows use this pin so a different preinstalled SDK cannot silently change the bundled Windows runtime. Run these commands from the repository root.
 
 ```bash
 dotnet run --project tests/CodexMultiplet.Tests.csproj
