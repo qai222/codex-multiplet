@@ -1,36 +1,14 @@
 namespace CodexMultiplet;
 
-internal sealed class TrackerForm : Form
+internal sealed partial class TrackerForm : Form
 {
     private readonly WindowsDesktop desktops;
     private readonly TerminalWorker worker = new();
     private readonly AttentionCycle attention = new();
     private AttentionHotKeys? hotKeys;
-    private readonly CheckBox verifiedOnly = new() { Text = "Verified only", AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly SessionIndex index = new();
     private readonly IdleDiscovery discovery = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 2000 };
-    private readonly Label status = new() { AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 7, 0, 0) };
-    private readonly Button update = new() { Visible = false, AutoSize = true };
-    private readonly Button refresh = new() { Text = "Refresh", AutoSize = true };
-    private readonly CheckBox topmost = new() { Text = "Always on top", AutoSize = true, Anchor = AnchorStyles.Left };
-    private readonly DataGridView grid = new()
-    {
-        Name = "SessionList",
-        AccessibleName = "Codex sessions",
-        Dock = DockStyle.Fill,
-        ReadOnly = true,
-        AllowUserToAddRows = false,
-        AllowUserToDeleteRows = false,
-        AllowUserToResizeRows = false,
-        RowHeadersVisible = false,
-        MultiSelect = false,
-        BackgroundColor = SystemColors.Window,
-        BorderStyle = BorderStyle.FixedSingle,
-        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-        AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders
-    };
-
     private IReadOnlyList<DisplayRow> displayed = [];
     private bool navigationInProgress;
     private DateTime nextUpdateCheck;
@@ -43,40 +21,12 @@ internal sealed class TrackerForm : Form
     {
         this.desktops = desktops;
 
-        Text = "Codex Multiplet";
-        ClientSize = new Size(620, 290);
-        MinimumSize = new Size(500, 180);
-        StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
+        InitializeNavigator();
 
-        var toolbar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
-        toolbar.Controls.AddRange([refresh, topmost, verifiedOnly, update]);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 3 };
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(toolbar, 0, 0);
-        layout.Controls.Add(grid, 0, 1);
-        layout.Controls.Add(status, 0, 2);
-        Controls.Add(layout);
-
-        grid.Columns.Add(MakeLink("Desktop", 105));
-        grid.Columns.Add(MakeLink("Session #", 75));
-        grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            HeaderText = "Codex session name", MinimumWidth = 165, FillWeight = 190,
-            SortMode = DataGridViewColumnSortMode.NotSortable
-        });
-        grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            HeaderText = "State", MinimumWidth = 95, FillWeight = 90,
-            SortMode = DataGridViewColumnSortMode.NotSortable
-        });
-
-        update.Click += async (_, _) => await InstallUpdateAsync();
-        refresh.Click += async (_, _) => await RefreshAsync();
-        verifiedOnly.CheckedChanged += async (_, _) => await RefreshAsync();
-        topmost.CheckedChanged += (_, _) => TopMost = topmost.Checked;
+        update.Click += async (_, _) => { menu.Close(); await InstallUpdateAsync(); };
+        refresh.Click += async (_, _) => { menu.Close(); await RefreshAsync(); };
+        verifiedOnly.CheckedChanged += async (_, _) => { menu.Close(); await RefreshAsync(); };
+        topmost.CheckedChanged += (_, _) => { TopMost = topmost.Checked; ApplyTheme(); };
         timer.Tick += async (_, _) =>
         {
             if (DateTime.UtcNow >= nextUpdateCheck && update.Enabled)
@@ -86,10 +36,17 @@ internal sealed class TrackerForm : Form
             }
             await RefreshAsync();
         };
+        // Accessibility invokes the link directly. Include the rest of the cell for mouse clicks.
         grid.CellContentClick += async (_, args) => await FollowLinkAsync(args.RowIndex, args.ColumnIndex);
+        grid.CellMouseClick += async (_, args) =>
+        {
+            if (args.Button == MouseButtons.Left && args.RowIndex >= 0 && args.ColumnIndex >= 0 &&
+                !grid[args.ColumnIndex, args.RowIndex].ContentBounds.Contains(args.Location))
+                await FollowLinkAsync(args.RowIndex, args.ColumnIndex);
+        };
         grid.KeyDown += async (_, args) =>
         {
-            if (args.KeyCode == Keys.Enter && grid.CurrentCell is { ColumnIndex: 0 or 1 } cell)
+            if (args.KeyCode == Keys.Enter && grid.CurrentCell is { } cell)
             {
                 args.SuppressKeyPress = true;
                 await FollowLinkAsync(cell.RowIndex, cell.ColumnIndex);
@@ -101,6 +58,8 @@ internal sealed class TrackerForm : Form
     {
         base.OnHandleCreated(args);
         hotKeys = new AttentionHotKeys(Handle);
+        int round = 2;
+        DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
     }
 
     protected override void OnHandleDestroyed(EventArgs args)
@@ -118,6 +77,10 @@ internal sealed class TrackerForm : Form
             return;
         }
         base.WndProc(ref message);
+        if (message.Msg == 0x0084 && message.Result == 1 && PointToClient(Cursor.Position).Y <= Px(32))
+            message.Result = 2; // WM_NCHITTEST: drag the empty caption area.
+        if (message.Msg == 0x001A && theme == "System" && IsHandleCreated)
+            ApplyTheme(); // WM_SETTINGCHANGE
     }
 
     protected override async void OnShown(EventArgs args)
@@ -144,6 +107,8 @@ internal sealed class TrackerForm : Form
             update.Tag = release;
             update.Text = release == null ? "" : $"Install {release.Tag}";
             update.Visible = release != null;
+            LayoutMenu();
+            options.Invalidate();
         }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException or
             System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
@@ -181,6 +146,7 @@ internal sealed class TrackerForm : Form
         {
             timer.Dispose();
             worker.Dispose();
+            DisposeNavigator();
         }
         base.Dispose(disposing);
     }
@@ -205,9 +171,8 @@ internal sealed class TrackerForm : Form
             var consoles = await discovery.FindAsync(snapshots);
             if (IsDisposed) return false;
             var sessions = index.Update(snapshots, unavailable, consoles);
-            DisplayRow[] rows = sessions.Where(s => !verifiedOnly.Checked || !s.Unverified)
+            DisplayRow[] rows = SessionIndex.VisibleRows(sessions, verifiedOnly.Checked)
                 .OrderBy(row => byId.GetValueOrDefault(row.DesktopId)?.Index ?? int.MaxValue)
-                .ThenBy(row => row.Number)
                 .Select(row => new DisplayRow(row, byId.GetValueOrDefault(row.DesktopId)?.Name ?? "Desktop unavailable"))
                 .ToArray();
             if (!displayed.SequenceEqual(rows))
@@ -216,14 +181,9 @@ internal sealed class TrackerForm : Form
             var notices = new List<string?> { hotKeys?.Warning, setupMessage };
             if (unavailable.Count > 0)
                 notices.Add($"Couldn’t read {unavailable.Count} Terminal window(s). Try Refresh.");
-            if (rows.Any(r => r.Session.Ambiguous))
-                notices.Add("Duplicate sessions or titles. Move matching tabs into separate windows.");
-            if (rows.Any(r => r.Session.Unverified && !r.Session.Ambiguous))
-                notices.Add("* The tab looks idle, but Multiplet couldn’t confirm it’s running Codex.");
-            if (sessions.Count > rows.Length)
-                notices.Add($"{sessions.Count - rows.Length} hidden by “Verified only”.");
-            else if (rows.Length == 0)
-                notices.Add("No matching tabs. Check the Codex title settings in the README.");
+            if (rows.Length == 0)
+                notices.Add(sessions.Count > 0 ? "All tabs hidden. Uncheck “Hide unconfirmed tabs” in Options."
+                    : "No matching tabs. Check the Codex title settings in the README.");
             status.Text = string.Join(Environment.NewLine, notices.Where(x => x != null));
             return true;
         }
@@ -242,25 +202,38 @@ internal sealed class TrackerForm : Form
     {
         SessionTarget? previouslySelected = grid.CurrentRow?.Tag is SessionRow row ? row.Target : null;
         int column = grid.CurrentCell?.ColumnIndex ?? 0;
+        int first = grid.FirstDisplayedScrollingRowIndex;
         grid.Rows.Clear();
         foreach (DisplayRow display in rows)
         {
             SessionRow session = display.Session;
-            int rowIndex = grid.Rows.Add(display.DesktopName, session.Number.ToString(), session.Name, StateLabel(session));
+            int rowIndex = grid.Rows.Add(display.DesktopName, $"#{session.Number}", session.Name, StateLabel(session));
             DataGridViewRow viewRow = grid.Rows[rowIndex];
             viewRow.Tag = session;
             viewRow.Cells[0].ToolTipText = $"Switch to {display.DesktopName}";
             viewRow.Cells[1].ToolTipText = session.Ambiguous ? "Move matching tabs into separate windows" : $"Open {session.Name}";
+            viewRow.Cells[2].ToolTipText = viewRow.Cells[1].ToolTipText;
+            viewRow.Cells[3].ToolTipText = StateLabel(session) switch
+            {
+                "Ready*" => "This tab looks idle. Multiplet couldn’t confirm it’s running Codex.",
+                "Input" => "Needs input",
+                "Ambiguous" => "Move matching tabs into separate windows",
+                var state => state
+            };
             if (session.Target == previouslySelected)
                 grid.CurrentCell = viewRow.Cells[column];
         }
         displayed = rows;
+        LayoutNavigator();
+        if (first > 0 && rows.Length > PageSize)
+            grid.FirstDisplayedScrollingRowIndex = Math.Min(first, rows.Length - PageSize);
+        SetHover(grid.PointToClient(Cursor.Position));
     }
 
     private Task FollowLinkAsync(int rowIndex, int column)
     {
         if (rowIndex < 0 || rowIndex >= grid.Rows.Count ||
-            column is not (0 or 1) || grid.Rows[rowIndex].Tag is not SessionRow row)
+            column < 0 || grid.Rows[rowIndex].Tag is not SessionRow row)
             return Task.CompletedTask;
         return NavigateAsync(row, column == 0);
     }
@@ -352,22 +325,13 @@ internal sealed class TrackerForm : Form
         }
     }
 
-    private static DataGridViewLinkColumn MakeLink(string label, int width) => new()
-    {
-        HeaderText = label,
-        MinimumWidth = width,
-        FillWeight = width,
-        SortMode = DataGridViewColumnSortMode.NotSortable,
-        TrackVisitedState = false
-    };
-
     private static string StateLabel(SessionRow session) => session.State switch
     {
         _ when session.Ambiguous => "Ambiguous",
         SessionState.Ready when session.Unverified => "Ready*",
         SessionState.Ready => "Ready",
         SessionState.Running => "Running",
-        SessionState.NeedsInput => "Needs input",
+        SessionState.NeedsInput => "Input",
         _ => "Unknown"
     };
 }

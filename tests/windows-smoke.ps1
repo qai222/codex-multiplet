@@ -31,7 +31,7 @@ function Get-GridRows {
     for ($i = 0; $i -lt $grid.Current.RowCount; $i++) {
         $name = $grid.GetItem($i,2).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
         $state = $grid.GetItem($i,3).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
-        [pscustomobject]@{Name=$name; State=$state; Link=$grid.GetItem($i,1)}
+        [pscustomobject]@{Name=$name; State=$state; Link=$grid.GetItem($i,1); NameLink=$grid.GetItem($i,2)}
     }
 }
 function Test-ForegroundTitle([string] $Title) {
@@ -70,12 +70,20 @@ try {
     $rows = @(Get-GridRows)
     $waiting = $rows | Where-Object Name -eq "$token-B"
     $idle = $rows | Where-Object Name -eq "$token-Idle"
-    if ($waiting.State -ne "Needs input" -or $idle.State -ne "Ready*") {
+    if ($waiting.State -ne "Input" -or $idle.State -ne "Ready*") {
         throw "Unexpected attention or idle status."
     }
-    $filter = $form.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+    [void][MultipletSmoke]::SetForegroundWindow($app.MainWindowHandle)
+    $options = $form.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
         (New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::NameProperty, "Verified only")))
+            [System.Windows.Automation.AutomationElement]::NameProperty, "Options")))
+    $options.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $filterName = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, "Hide unconfirmed tabs")
+    Wait-ForCondition {
+        $form.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $filterName)
+    } "Options menu did not open."
+    $filter = $form.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $filterName)
     $filter.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Wait-ForCondition { @((Get-GridRows) | Where-Object Name -like "$token-*").Count -eq 3 } "Idle filter failed."
     Write-Output "PASS background tabs, attention and idle filtering"
@@ -86,7 +94,8 @@ try {
         $ready = (Get-GridRows) | Where-Object Name -eq "$token-A (tab $ordinal)"
         if ($ready.State -ne "Ready") { throw "Repeated title not resolved on tab $ordinal" }
         [void][MultipletSmoke]::SetForegroundWindow($app.MainWindowHandle)
-        $ready.Link.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $link = if ($ordinal -eq 3) { $ready.NameLink } else { $ready.Link }
+        $link.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         Wait-ForCondition {
             if (!(Test-ForegroundTitle $titleA)) { return $false }
             $terminal = [System.Windows.Automation.AutomationElement]::FromHandle([MultipletSmoke]::GetForegroundWindow())
@@ -101,7 +110,7 @@ try {
         # Only on an isolated desktop session. Global shortcuts re-scan every
         # Terminal window and may jump to any newly arrived attention request.
         foreach ($id in 1,2) {
-            $pending = @((Get-GridRows) | Where-Object State -eq 'Needs input')
+            $pending = @((Get-GridRows) | Where-Object State -eq 'Input')
             if ($pending.Count -ne 1 -or $pending[0].Name -ne "$token-B") {
                 throw "Use a Windows account without other pending sessions for shortcut checks."
             }

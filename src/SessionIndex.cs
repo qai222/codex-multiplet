@@ -17,6 +17,13 @@ internal sealed class SessionIndex
     private readonly Dictionary<Guid, int> lastNumber = [];
     private Dictionary<(SessionTarget, int), SessionRow> previous = [];
 
+    // Keep discovery order across scans, but only count visible neighbours on each desktop.
+    public static IEnumerable<SessionRow> VisibleRows(IEnumerable<SessionRow> rows, bool verifiedOnly)
+        => rows.Where(row => !verifiedOnly || !row.Unverified)
+            .GroupBy(row => row.DesktopId)
+            .SelectMany(group => group.OrderBy(row => row.Number)
+                .Select((row, index) => row with { Number = index + 1 }));
+
     public IReadOnlyList<SessionRow> Update(IEnumerable<TerminalSnapshot> observations,
         IReadOnlySet<TerminalWindow>? unavailable = null,
         IReadOnlySet<(nint Window, CodexTitle Title)>? consoles = null)

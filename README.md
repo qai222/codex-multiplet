@@ -2,20 +2,21 @@
 
 A small Windows 11 panel for finding Codex CLI tabs across virtual desktops. See which sessions need input and jump back to the Terminal tab, with the rest of its desktop around it. Works with existing Windows Terminal windows, including WSL sessions.
 
-| Desktop | Session # | Codex session name | State |
+| Desktop | # | Session | State |
 | --- | ---: | --- | --- |
 | Lab | 1 | Compare spectra | Running |
-| Lab | 2 | Check the fit | Needs input |
+| Lab | 2 | Check the fit | Input |
 | Notes | 1 | Draft a summary | Ready |
 
 ## Run
 
 Use the Windows x64 ZIP from Releases. Compare its SHA-256 with the accompanying checksum using `Get-FileHash .\CodexMultiplet-win-x64.zip` in PowerShell. Extract the entire ZIP to its own folder, then launch `CodexMultiplet.exe`. The .NET runtime and desktop helper are included. This is an unsigned community tool. Follow your organization's software policy.
 
-* Click a **desktop** to switch to it. Click a **session number** to switch, restore the Terminal window and select that tab. Press Enter on either link to use the keyboard.
+* Click a **desktop** to switch to it. Click a **number, session name or state** to switch, restore the Terminal window and select that tab. Press Enter on a focused cell to do the same.
 * **Ctrl+Alt+Page Down** jumps to the next session needing input. **Ctrl+Alt+Page Up** goes back. Both work while Multiplet is running, including when it is in the background. The panel reports shortcut conflicts.
-* The panel scans every two seconds. **Refresh** requests a scan. New tabs, closed tabs, tab reordering and moves are picked up automatically. Numbers are local to each desktop. Moving to a new window or desktop can assign a new number.
-* **Always on top** controls floating above other apps. If automatic pinning fails, use Win+Tab and choose **Show this window on all desktops** on Multiplet's preview.
+* The panel scans every two seconds. **… → Refresh** requests a scan. New tabs, closed tabs, tab reordering and moves are picked up automatically. Visible sessions are numbered from #1 on each desktop. Numbers adjust as tabs close, move or are filtered.
+* The panel fits up to ten rows, then scrolls. Drag the title bar to move it. Open **…** to show column headers or choose **System**, **Light** or **Dark**. Multiplet remembers these two preferences for your Windows account.
+* Click the pin for **Always on top**. If automatic pinning fails, use Win+Tab and choose **Show this window on all desktops** on Multiplet's preview.
 
 ## Session detection
 
@@ -23,7 +24,7 @@ Windows Terminal must allow application titles. Remove custom tab titles and set
 
 **No Codex setup is required.** For an idle `name | project` tab, Multiplet checks the console title and Terminal window of a local Codex process. In WSL it also checks that Codex is in the foreground on that terminal. A matching unnamed session appears under its project name.
 
-**Ready\*** means a tab looks idle but its identity is uncertain. Choose **Verified only** to hide those matches. The star clears when Multiplet finds a matching process, sees Codex activity or sees an action prompt. A bare idle project title requires a current process match. If a process check temporarily fails, a previously matched tab can still show activity or an input prompt.
+**Ready\*** means a tab looks idle but its identity is uncertain. Choose **… → Hide unconfirmed tabs** to hide those matches. The star clears when Multiplet finds a matching process, sees Codex activity or sees an action prompt. A bare idle project title requires a current process match. If a process check temporarily fails, a previously matched tab can still show activity or an input prompt.
 
 WSL matching is best effort. Multiplet pairs a Windows WSL host with a Linux relay by their launch times, then checks the foreground process group, including a direct Codex child of the Node.js launcher. It skips close or conflicting launches. Identical titles in a single window, unsupported WSL layouts, remote shells and terminal multiplexers can also prevent a match.
 
@@ -40,7 +41,7 @@ The setting applies when you start Codex or resume a thread in a new CLI process
 
 ### Reading the table
 
-* **Running** includes thinking and waiting for commands. **Needs input** follows the CLI action prompt. **Ready** indicates idle. **Unknown** indicates a recognized ID with an unfamiliar state.
+* **Running** includes thinking and waiting for commands. **Input** follows the CLI action prompt. **Ready** indicates idle. **Unknown** indicates a recognized ID with an unfamiliar state.
 * The CLI may shorten names, directories or IDs. For identical titles or IDs in one window, **(tab 3)** means the third Terminal tab, counting ordinary tabs too. Multiplet uses the Windows accessibility runtime ID for each jump. It skips ambiguous matches when Windows cannot distinguish the tabs.
 * Multiplet checks the current window and matching tab again before selection. Titles alone cannot prove that the CLI is running. A stale caption can survive a crash. Check the terminal before acting.
 * If Terminal accessibility is unavailable, keep both apps at the same privilege level and refresh. Desktop integration depends on the Windows build and the included VirtualDesktopAccessor version.

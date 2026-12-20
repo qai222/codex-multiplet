@@ -20,7 +20,8 @@ var tests = new (string Name, Action Check)[]
     ("Default captions stay scoped to their windows", DefaultWindows),
     ("Ordinary and incomplete titles", IgnoreOtherTitles),
     ("One row per tab and duplicate names", OnePerTab),
-    ("Stable numbering and automatic whole-window moves", DesktopMoves),
+    ("Stable order and automatic whole-window moves", DesktopMoves),
+    ("Consecutive visible numbers on each desktop", VisibleNumbers),
     ("Automatic tab reassociation after source window closes", TabMoves),
     ("Multiple windows showing the same thread", ResumedThreadTwice),
     ("Native identity survives tab reorder", TabIdentity),
@@ -163,6 +164,25 @@ static void OnePerTab()
     Equal(2, index.Update([Sample(1, 1, 2)]).Single().Number);
     Equal(Id(2).ToString(), index.Update([Sample(1, 1, 2)]).Single().Target.SessionId);
     Equal(0, index.Update([]).Count);
+}
+
+static void VisibleNumbers()
+{
+    var index = new SessionIndex();
+    var first = Sample(1, 1, 1);
+    var second = Sample(2, 1, 2);
+    var third = Sample(3, 1, 3);
+    var other = Sample(4, 2, 4);
+    index.Update([first, second, third, other]);
+    var rows = index.Update([third, other, first]);
+    var visible = SessionIndex.VisibleRows(rows, false).ToArray();
+    Equal((first.Target, 1), (visible[0].Target, visible[0].Number));
+    Equal((third.Target, 2), (visible[1].Target, visible[1].Number));
+    Equal((other.Target, 1), (visible[2].Target, visible[2].Number));
+    var filtered = SessionIndex.VisibleRows(rows.Select(r => r with { Unverified = r.Target == first.Target }), true);
+    Equal((third.Target, 1), (filtered.First().Target, filtered.First().Number));
+    var lone = SessionIndex.VisibleRows(index.Update([third]), false).Single();
+    Equal((third.Target, 1), (lone.Target, lone.Number));
 }
 
 static void DesktopMoves()
