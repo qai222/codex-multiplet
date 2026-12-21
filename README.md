@@ -12,4 +12,4 @@ Extract the entire ZIP and run `CodexMultiplet.exe`. The unsigned build includes
 
 Pin the panel to keep it on top, or use **Ctrl+Alt+Page Down / Page Up** to cycle through sessions waiting for input.
 
-[Privacy](docs/guide.md#privacy) · [Build from source](docs/development.md) · [MIT license](LICENSE) · Independent project, unaffiliated with OpenAI.
+[Privacy](docs/guide.md#privacy) · [Build from source](docs/development.md) · [MITNC-1.0 license](LICENSE) · Independent project, unaffiliated with OpenAI.
